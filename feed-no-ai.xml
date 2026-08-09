@@ -9,6 +9,1015 @@
   </author>
   <generator>Hugo -- gohugo.io</generator>
   <entry>
+    <title type="html"><![CDATA[Tracking down a Zsh history data loss bug 🐞]]></title>
+    <link href="https://michael.stapelberg.ch/posts/2026-08-09-zsh-history-truncation-bug/"/>
+    <id>https://michael.stapelberg.ch/posts/2026-08-09-zsh-history-truncation-bug/</id>
+    <published>2026-08-09T10:13:00+02:00</published>
+    <content type="html"><![CDATA[<p>For many years, I sometimes discovered that commands I was sure I had run were
+no longer present in my <a href="https://en.wikipedia.org/wiki/Z_shell">Z shell</a> history
+file (<code>~/.zsh_history</code>). In this article, I will show you how I tracked down the
+bug. Spoiler: ultimately, patching Zsh to make it crash loudly and analyzing the
+crash’s core dump was the winning strategy!</p>
+<h2 id="good-news">The good news first</h2>
+<p>Zsh 5.9.2 (released July 12th, 2026) contains a fix for this issue — open it
+<em>after</em> reading this investigation to not spoil the fun.</p>
+<details>
+<summary>Spoiler: link to the upstream fix</summary>
+<p><a href="https://github.com/zsh-users/zsh/commit/a6760226c75c8a13e78f8b4c7163f1256322531a">Zsh fix 53454</a></p>
+</details>
+<h2 id="symptom">The symptom</h2>
+<p>Occasionally, I noticed that commands I <em>knew</em> I executed the day before were
+not findable in my shell history, meaning pressing Ctrl+R for backward history
+search yielded no results. Whenever I noticed this, my shell history file
+contained <strong>only very old</strong> entries, with years of newer entries missing.</p>
+<p>The first few times this happened I just restored my shell history from my daily
+backup and did not bother investigating any further. But the issue kept happening.</p>
+<p>I noticed that there was no visible corruption in the <code>.zsh_history</code> (no
+non-printable characters or incomplete lines of text), and that the number of
+lines in the file was not always the same.</p>
+<p>What was not clear to me was whether it was Zsh itself, or some other program,
+or perhaps the combination of multiple <a href="https://manpages.debian.org/zsh.1"><code>zsh(1)</code></a>
+
+processes that caused the issue.</p>
+<h2 id="zsh-history-config">My Zsh history config</h2>
+<p>I set the following history-related options in my <code>~/.zshrc</code>:</p>
+<pre tabindex="0"><code># Load 4000 lines of history (for Ctrl+R backward search), but save O(∞)
+HISTSIZE=4000
+HISTFILE=~/.zsh_history
+SAVEHIST=10000000
+
+# Do not save (adjacent) duplicate entries
+setopt HIST_IGNORE_DUPS
+
+# Append history entries to `~/.zsh_history` when commands are run.
+setopt INC_APPEND_HISTORY
+# …but do not share history (enabled by default in NixOS’s /etc/zshrc).
+unsetopt SHARE_HISTORY
+</code></pre><p>In practice, this means my shells are separate sessions that all stream their
+commands into a shared <code>~/.zsh_history</code>. The history is intentionally not
+shared, so when I want to access entries that another shell wrote, I explicitly
+run <code>exec zsh</code>.</p>
+<h2 id="tracing">Tracing the behavior</h2>
+<p>When I <a href="https://mas.to/@zekjur/113646459245348009">asked for help on Mastodon in December
+2024</a> (mostly in the hope that
+somebody else already encountered and diagnosed this problem), one suggestion I
+got was to use file system change monitoring mechanisms like inotify or fsevents
+to find the culprit that truncates (or changes?) the Zsh history file.</p>
+<p>The next sections walk through the available options on Linux which I tried.</p>
+<h3 id="inotify">inotify</h3>
+<p>The <a href="https://manpages.debian.org/inotify.7"><code>inotify(7)</code></a>
+ Linux kernel subsystem is one of the
+oldest file system change monitoring APIs available in Linux (released 2005). To
+get a good understanding of how Zsh modifies the history file, it is not
+sufficient to monitor just <code>.zsh_history</code>:</p>
+<pre tabindex="0"><code>midna ~ % inotifywait --monitor .zsh_history
+Setting up watches.
+Watches established.
+.zsh_history OPEN
+.zsh_history ACCESS
+.zsh_history ACCESS
+[…]
+.zsh_history ACCESS
+.zsh_history CLOSE_NOWRITE,CLOSE
+.zsh_history ATTRIB
+.zsh_history CLOSE_WRITE,CLOSE
+.zsh_history DELETE_SELF
+^C
+</code></pre><p>The file is opened, accessed (= read) and then… deleted?!</p>
+<p>By monitoring the containing directory, we see the whole picture:</p>
+<pre tabindex="0"><code>midna ~ % inotifywait --monitor ~
+/home/michael/ OPEN .zsh_history
+/home/michael/ ACCESS .zsh_history
+/home/michael/ ACCESS .zsh_history
+[…]
+/home/michael/ ACCESS .zsh_history
+/home/michael/ CLOSE_NOWRITE,CLOSE .zsh_history
+/home/michael/ CLOSE_WRITE,CLOSE .zsh_history
+/home/michael/ OPEN .zsh_history
+/home/michael/ CLOSE_WRITE,CLOSE .zsh_history
+/home/michael/ OPEN .zsh_history
+/home/michael/ ACCESS .zsh_history
+/home/michael/ CLOSE_NOWRITE,CLOSE .zsh_history
+/home/michael/ CREATE .zsh_history.new
+/home/michael/ OPEN .zsh_history.new
+/home/michael/ ATTRIB .zsh_history.new
+/home/michael/ MODIFY .zsh_history.new
+/home/michael/ CLOSE_WRITE,CLOSE .zsh_history.new
+/home/michael/ MOVED_FROM .zsh_history.new
+/home/michael/ MOVED_TO .zsh_history
+/home/michael/ CLOSE_WRITE,CLOSE .zsh_history
+</code></pre><p>So Zsh reads the old history file contents, writes them to a new file, then
+renames the new file over the old one, thereby deleting the old one. Now it
+makes sense!</p>
+<p>Unfortunately, we do not see the process IDs (PIDs) of the responsible process
+for the file system event, not even with the sibling utility <a href="https://manpages.debian.org/fsnotifywait.1"><code>fsnotifywait(1)</code></a>
+, which uses <a href="https://manpages.debian.org/fanotify.7"><code>fanotify(7)</code></a>
+, an API that does provide this information! I checked, and the
+kernel <em>does send the PID</em>, but <code>fsnotifywait</code> does not display the PID.</p>
+<h3 id="fatrace">fatrace</h3>
+<p>Luckily, there is <a href="https://manpages.debian.org/fatrace.8"><code>fatrace(8)</code></a>
+, which does display the
+process name and PID.</p>
+<p>Here is what Zsh’s history rewriting looks like with <a href="https://manpages.debian.org/fatrace.8"><code>fatrace(8)</code></a>
+:</p>
+<pre tabindex="0"><code>zsh(197994): CWO /home/michael/.zsh_history
+zsh(197994): O   /home/michael/.zsh_history
+zsh(197994): R   /home/michael/.zsh_history
+zsh(197994): R   /home/michael/.zsh_history
+[…]
+zsh(197994): R   /home/michael/.zsh_history
+zsh(197994): C   /home/michael/.zsh_history
+zsh(197994): +   /home/michael
+zsh(197994): O   /home/michael/.zsh_history.new
+zsh(197994): W   /home/michael/.zsh_history.new
+zsh(197994): W   /home/michael/.zsh_history.new
+zsh(197994): W   /home/michael/.zsh_history.new
+[…]
+zsh(197994): W   /home/michael/.zsh_history.new
+zsh(197994): CW  /home/michael/.zsh_history.new
+zsh(197994): &lt;&gt;  /home/michael
+zsh(197994): CW  (deleted)
+zsh(197994): C   /nix/store/80vwnjjgcrbp41pk927r8lzybjhy0k73-zsh-5.9.1/bin/zsh
+[…]
+</code></pre><p>This gives us the PID, so now we can verify whether multiple processes were
+involved in corrupting the shell history. But, we don’t have any insight into
+<strong>how much data</strong> each Zsh PID is reading/writing, so even with a <code>fatrace</code> log,
+it would still not be clear what happened.</p>
+<h3 id="strace">strace</h3>
+<p>Of course, one could use <a href="https://manpages.debian.org/strace.1"><code>strace(1)</code></a>
+, in particular
+with its <code>-k</code> flag, to further look into Zsh behavior, but it seems like a
+logistical nightmare to arrange for every (interactive) Zsh process to get a
+corresponding strace run, and I was not sure if always-stracing a shell changes
+behavior in subtle ways, so I did not pursue the <code>strace</code> route.</p>
+<p>(Once I had a reproducer, <code>strace</code> became easy enough to use and very helpful.)</p>
+<h3 id="bpftrace">bpftrace</h3>
+<p>To get more visibility into Zsh’s read and write operations, we can reach for
+<a href="https://manpages.debian.org/bpftrace.8"><code>bpftrace(8)</code></a>
+.</p>
+<p>To get started, I created the following bpftrace program, which is run on every
+<a href="https://manpages.debian.org/open.2"><code>open(2)</code></a>
+ syscall and logs which process opened the
+<code>.zsh_history</code> file, including the user stack trace:</p>
+<div class="highlight"><pre tabindex="0" style="background-color:#f0f0f0;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-c" data-lang="c"><span style="display:flex;"><span><span style="color:#002070;font-weight:bold">tracepoint</span>:<span style="color:#002070;font-weight:bold">syscalls</span>:sys_enter_open,
+</span></span><span style="display:flex;"><span><span style="color:#002070;font-weight:bold">tracepoint</span>:<span style="color:#002070;font-weight:bold">syscalls</span>:sys_enter_openat,
+</span></span><span style="display:flex;"><span><span style="color:#002070;font-weight:bold">tracepoint</span>:<span style="color:#002070;font-weight:bold">syscalls</span>:sys_enter_openat2
+</span></span><span style="display:flex;"><span><span style="color:#666">/</span><span style="color:#06287e">str</span>(args.filename) <span style="color:#666">==</span> <span style="color:#4070a0">&#34;/home/michael/.zsh_history&#34;</span> <span style="color:#666">||</span> <span style="color:#06287e">str</span>(args.filename) <span style="color:#666">==</span> <span style="color:#4070a0">&#34;.zsh_history&#34;</span><span style="color:#666">/</span>
+</span></span><span style="display:flex;"><span>{
+</span></span><span style="display:flex;"><span>	<span style="color:#06287e">printf</span>(<span style="color:#4070a0">&#34;%-6d %-16s open(%s)%s&#34;</span>, pid, comm, <span style="color:#06287e">str</span>(args.filename), ustack);
+</span></span><span style="display:flex;"><span>}
+</span></span></code></pre></div><p>On NixOS 26.05, I can run the program as follows:</p>
+<pre tabindex="0"><code>midna ~ % nix shell nixpkgs#bpftrace
+midna ~ 2 % sudo bpftrace path.bt
+Attached 3 probes
+212030 zsh              open(/home/michael/.zsh_history)
+        __internal_syscall_cancel+142
+        __syscall_cancel+20
+        __libc_open64+87
+        lockhistfile+642
+        readhistfile+2213
+        zsh_main+1118
+        __libc_start_call_main+117
+        __libc_start_main_alias_2+136
+        _start+37
+212030 zsh              open(/home/michael/.zsh_history)
+        __internal_syscall_cancel+142
+        __syscall_cancel+20
+        __libc_open64+87
+        _IO_file_open+51
+        _IO_file_fopen@@GLIBC_2.2.5+303
+        __fopen_internal+134
+        readhistfile+2277
+        zsh_main+1118
+        __libc_start_call_main+117
+        __libc_start_main_alias_2+136
+        _start+37
+212030 zsh              open(/home/michael/.zsh_history)
+        __internal_syscall_cancel+142
+        __syscall_cancel+20
+        __libc_open64+87
+        lockhistfile+642
+        savehistfile+165
+        zexit+204
+        zsh_main+1522
+        __libc_start_call_main+117
+        __libc_start_main_alias_2+136
+        _start+37
+212030 zsh              open(/home/michael/.zsh_history)
+        __internal_syscall_cancel+142
+        __syscall_cancel+20
+        __libc_open64+87
+        savehistfile+752
+        zexit+204
+        zsh_main+1522
+        __libc_start_call_main+117
+        __libc_start_main_alias_2+136
+        _start+37
+212030 zsh              open(/home/michael/.zsh_history)
+        __internal_syscall_cancel+142
+        __syscall_cancel+20
+        __libc_open64+87
+        _IO_file_open+51
+        _IO_file_fopen@@GLIBC_2.2.5+303
+        __fopen_internal+134
+        readhistfile+2277
+        savehistfile+2498
+        zexit+204
+        zsh_main+1522
+        __libc_start_call_main+117
+        __libc_start_main_alias_2+136
+        _start+37
+^C
+</code></pre><p>Encouraged by this early success, I extended the program as follows to cover more system calls:</p>
+<details>
+<summary>Full <code>zshhisttrace.bt</code> bpftrace code</summary>
+<div class="highlight"><pre tabindex="0" style="background-color:#f0f0f0;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-c" data-lang="c"><span style="display:flex;"><span><span style="color:#007020">#!/usr/bin/bpftrace
+</span></span></span><span style="display:flex;"><span><span style="color:#007020">#include</span> <span style="color:#007020">&lt;fcntl.h&gt;</span><span style="color:#007020">
+</span></span></span><span style="display:flex;"><span><span style="color:#007020">#include</span> <span style="color:#007020">&lt;limits.h&gt;</span><span style="color:#007020">
+</span></span></span><span style="display:flex;"><span>
+</span></span><span style="display:flex;"><span><span style="color:#002070;font-weight:bold">tracepoint</span>:<span style="color:#002070;font-weight:bold">syscalls</span>:sys_enter_open <span style="color:#666">/</span>comm <span style="color:#666">==</span> <span style="color:#4070a0">&#34;zsh&#34;</span><span style="color:#666">/</span> {
+</span></span><span style="display:flex;"><span>     <span style="color:#06287e">printf</span>(<span style="color:#4070a0">&#34;%s(%d) open: %s flags %x mode %x</span><span style="color:#4070a0;font-weight:bold">\n</span><span style="color:#4070a0">&#34;</span>, comm, pid, <span style="color:#06287e">str</span>(args<span style="color:#666">-&gt;</span>filename), args<span style="color:#666">-&gt;</span>flags, args<span style="color:#666">-&gt;</span>mode);
+</span></span><span style="display:flex;"><span>}
+</span></span><span style="display:flex;"><span>
+</span></span><span style="display:flex;"><span><span style="color:#002070;font-weight:bold">tracepoint</span>:<span style="color:#002070;font-weight:bold">syscalls</span>:sys_enter_openat {
+</span></span><span style="display:flex;"><span>     <span style="color:#007020;font-weight:bold">if</span> (<span style="color:#666">!</span><span style="color:#06287e">strcontains</span>(<span style="color:#06287e">str</span>(args<span style="color:#666">-&gt;</span>filename), <span style="color:#4070a0">&#34;zsh_history&#34;</span>)) {
+</span></span><span style="display:flex;"><span>         <span style="color:#06287e">delete</span>(<span style="">@</span>openfn[tid]);
+</span></span><span style="display:flex;"><span>         <span style="color:#007020;font-weight:bold">return</span>;
+</span></span><span style="display:flex;"><span>     }
+</span></span><span style="display:flex;"><span>     <span style="">@</span>openfn[tid] <span style="color:#666">=</span> <span style="color:#40a070">1</span>;
+</span></span><span style="display:flex;"><span>     <span style="color:#06287e">printf</span>(<span style="color:#4070a0">&#34;%s(%d) openat: &#34;</span>, comm, pid);
+</span></span><span style="display:flex;"><span>     <span style="color:#007020;font-weight:bold">if</span> (args<span style="color:#666">-&gt;</span>dfd <span style="color:#666">&lt;</span> <span style="color:#40a070">0x7fffffff</span>) { <span style="color:#60a0b0;font-style:italic">/* ought to be != AT_FDCWD, but that does not work !?!? */</span>
+</span></span><span style="display:flex;"><span>         <span style="color:#06287e">printf</span>(<span style="color:#4070a0">&#34;[at fd %d]&#34;</span>, args<span style="color:#666">-&gt;</span>dfd);
+</span></span><span style="display:flex;"><span>     }
+</span></span><span style="display:flex;"><span>     <span style="color:#06287e">printf</span>(<span style="color:#4070a0">&#34;%s flags %x mode %x</span><span style="color:#4070a0;font-weight:bold">\n</span><span style="color:#4070a0">&#34;</span>, <span style="color:#06287e">str</span>(args<span style="color:#666">-&gt;</span>filename), args<span style="color:#666">-&gt;</span>flags, args<span style="color:#666">-&gt;</span>mode);
+</span></span><span style="display:flex;"><span>}
+</span></span><span style="display:flex;"><span>
+</span></span><span style="display:flex;"><span><span style="color:#002070;font-weight:bold">tracepoint</span>:<span style="color:#002070;font-weight:bold">syscalls</span>:sys_exit_openat <span style="color:#666">/</span><span style="">@</span>openfn[tid]<span style="color:#666">/</span> {
+</span></span><span style="display:flex;"><span>     <span style="">@</span>reads[tid,(int64)args<span style="color:#666">-&gt;</span>ret] <span style="color:#666">=</span> <span style="color:#40a070">1</span>; <span style="color:#60a0b0;font-style:italic">// TODO: bpftrace 0.22 introduces has_key
+</span></span></span><span style="display:flex;"><span>     <span style="">@</span>writes[tid,(int64)args<span style="color:#666">-&gt;</span>ret] <span style="color:#666">=</span> <span style="color:#40a070">1</span>; <span style="color:#60a0b0;font-style:italic">// TODO: bpftrace 0.22 introduces has_key
+</span></span></span><span style="display:flex;"><span>}
+</span></span><span style="display:flex;"><span>
+</span></span><span style="display:flex;"><span><span style="color:#002070;font-weight:bold">tracepoint</span>:<span style="color:#002070;font-weight:bold">syscalls</span>:sys_enter_close <span style="color:#666">/</span><span style="">@</span>reads[tid,(int64)args<span style="color:#666">-&gt;</span>fd]<span style="color:#666">/</span> {
+</span></span><span style="display:flex;"><span>     <span style="color:#06287e">printf</span>(<span style="color:#4070a0">&#34;%s(%d) close %d (reads: %d, writes: %d)</span><span style="color:#4070a0;font-weight:bold">\n</span><span style="color:#4070a0">&#34;</span>, comm, pid, args<span style="color:#666">-&gt;</span>fd, <span style="">@</span>reads[tid,(int64)args<span style="color:#666">-&gt;</span>fd]<span style="color:#666">-</span><span style="color:#40a070">1</span>, <span style="">@</span>writes[tid,(int64)args<span style="color:#666">-&gt;</span>fd]<span style="color:#666">-</span><span style="color:#40a070">1</span>);
+</span></span><span style="display:flex;"><span>     <span style="color:#06287e">delete</span>(<span style="">@</span>reads[tid,(int64)args<span style="color:#666">-&gt;</span>fd]);
+</span></span><span style="display:flex;"><span>     <span style="color:#06287e">delete</span>(<span style="">@</span>writes[tid,(int64)args<span style="color:#666">-&gt;</span>fd]);
+</span></span><span style="display:flex;"><span>}
+</span></span><span style="display:flex;"><span>
+</span></span><span style="display:flex;"><span><span style="color:#60a0b0;font-style:italic">// tracepoint:syscalls:sys_enter_openat2 /comm == &#34;zsh&#34;/ {
+</span></span></span><span style="display:flex;"><span><span style="color:#60a0b0;font-style:italic">//      printf(&#34;%s(%d) openat: &#34;, comm, pid);
+</span></span></span><span style="display:flex;"><span><span style="color:#60a0b0;font-style:italic">//      if (args-&gt;dfd &lt; INT_MAX) { /* ought to be != AT_FDCWD, but that does not work !?!? */
+</span></span></span><span style="display:flex;"><span><span style="color:#60a0b0;font-style:italic">//          printf(&#34;[at fd %d]&#34;, args-&gt;dfd);
+</span></span></span><span style="display:flex;"><span><span style="color:#60a0b0;font-style:italic">//      }
+</span></span></span><span style="display:flex;"><span><span style="color:#60a0b0;font-style:italic">//      printf(&#34;%s \n&#34;, str(args-&gt;filename));
+</span></span></span><span style="display:flex;"><span><span style="color:#60a0b0;font-style:italic">// }
+</span></span></span><span style="display:flex;"><span>
+</span></span><span style="display:flex;"><span><span style="color:#002070;font-weight:bold">tracepoint</span>:<span style="color:#002070;font-weight:bold">syscalls</span>:sys_enter_rename <span style="color:#666">/</span>comm <span style="color:#666">==</span> <span style="color:#4070a0">&#34;zsh&#34;</span><span style="color:#666">/</span> {
+</span></span><span style="display:flex;"><span>     <span style="color:#06287e">printf</span>(<span style="color:#4070a0">&#34;%s(%d) rename:&#34;</span>, comm, pid);
+</span></span><span style="display:flex;"><span>     <span style="color:#06287e">printf</span>(<span style="color:#4070a0">&#34;%s -&gt; %s</span><span style="color:#4070a0;font-weight:bold">\n</span><span style="color:#4070a0">&#34;</span>, <span style="color:#06287e">str</span>(args<span style="color:#666">-&gt;</span>oldname), <span style="color:#06287e">str</span>(args<span style="color:#666">-&gt;</span>newname));
+</span></span><span style="display:flex;"><span>}
+</span></span><span style="display:flex;"><span>
+</span></span><span style="display:flex;"><span><span style="color:#002070;font-weight:bold">tracepoint</span>:<span style="color:#002070;font-weight:bold">syscalls</span>:sys_enter_symlink <span style="color:#666">/</span>comm <span style="color:#666">==</span> <span style="color:#4070a0">&#34;zsh&#34;</span><span style="color:#666">/</span> {
+</span></span><span style="display:flex;"><span>     <span style="color:#06287e">printf</span>(<span style="color:#4070a0">&#34;%s(%d) symlink &#34;</span>, comm, pid);
+</span></span><span style="display:flex;"><span>     <span style="color:#06287e">printf</span>(<span style="color:#4070a0">&#34;%s -&gt; %s</span><span style="color:#4070a0;font-weight:bold">\n</span><span style="color:#4070a0">&#34;</span>, <span style="color:#06287e">str</span>(args<span style="color:#666">-&gt;</span>oldname), <span style="color:#06287e">str</span>(args<span style="color:#666">-&gt;</span>newname));
+</span></span><span style="display:flex;"><span>}
+</span></span><span style="display:flex;"><span>
+</span></span><span style="display:flex;"><span><span style="color:#002070;font-weight:bold">tracepoint</span>:<span style="color:#002070;font-weight:bold">syscalls</span>:sys_enter_unlink <span style="color:#666">/</span>comm <span style="color:#666">==</span> <span style="color:#4070a0">&#34;zsh&#34;</span><span style="color:#666">/</span> {
+</span></span><span style="display:flex;"><span>     <span style="color:#06287e">printf</span>(<span style="color:#4070a0">&#34;%s(%d) unlink &#34;</span>, comm, pid);
+</span></span><span style="display:flex;"><span>     <span style="color:#06287e">printf</span>(<span style="color:#4070a0">&#34;%s</span><span style="color:#4070a0;font-weight:bold">\n</span><span style="color:#4070a0">&#34;</span>, <span style="color:#06287e">str</span>(args<span style="color:#666">-&gt;</span>pathname));
+</span></span><span style="display:flex;"><span>}
+</span></span><span style="display:flex;"><span>
+</span></span><span style="display:flex;"><span><span style="color:#002070;font-weight:bold">tracepoint</span>:<span style="color:#002070;font-weight:bold">syscalls</span>:sys_enter_unlinkat <span style="color:#666">/</span>comm <span style="color:#666">==</span> <span style="color:#4070a0">&#34;zsh&#34;</span><span style="color:#666">/</span> {
+</span></span><span style="display:flex;"><span>     <span style="color:#06287e">printf</span>(<span style="color:#4070a0">&#34;%s(%d) unlinkat &#34;</span>, comm, pid);
+</span></span><span style="display:flex;"><span>     <span style="color:#06287e">printf</span>(<span style="color:#4070a0">&#34;%s</span><span style="color:#4070a0;font-weight:bold">\n</span><span style="color:#4070a0">&#34;</span>, <span style="color:#06287e">str</span>(args<span style="color:#666">-&gt;</span>pathname));
+</span></span><span style="display:flex;"><span>}
+</span></span><span style="display:flex;"><span>
+</span></span><span style="display:flex;"><span><span style="color:#002070;font-weight:bold">tracepoint</span>:<span style="color:#002070;font-weight:bold">syscalls</span>:sys_enter_lseek <span style="color:#666">/</span>comm <span style="color:#666">==</span> <span style="color:#4070a0">&#34;zsh&#34;</span><span style="color:#666">/</span> {
+</span></span><span style="display:flex;"><span>     <span style="color:#06287e">printf</span>(<span style="color:#4070a0">&#34;%s(%d) lseek fd %d offset %d whence %d</span><span style="color:#4070a0;font-weight:bold">\n</span><span style="color:#4070a0">&#34;</span>, comm, pid, args<span style="color:#666">-&gt;</span>fd, args<span style="color:#666">-&gt;</span>offset, args<span style="color:#666">-&gt;</span>whence);
+</span></span><span style="display:flex;"><span>}
+</span></span><span style="display:flex;"><span>
+</span></span><span style="display:flex;"><span><span style="color:#002070;font-weight:bold">tracepoint</span>:<span style="color:#002070;font-weight:bold">syscalls</span>:sys_enter_read <span style="color:#666">/</span><span style="">@</span>reads[tid,(int64)args<span style="color:#666">-&gt;</span>fd]<span style="color:#666">/</span> {
+</span></span><span style="display:flex;"><span>     <span style="color:#60a0b0;font-style:italic">// printf(&#34;%s(%d) read fd %d size %d\n&#34;, comm, pid, args-&gt;fd, args-&gt;count);
+</span></span></span><span style="display:flex;"><span>     <span style="">@</span>reads[tid,(int64)args<span style="color:#666">-&gt;</span>fd] <span style="color:#666">+=</span> args<span style="color:#666">-&gt;</span>count;
+</span></span><span style="display:flex;"><span>}
+</span></span><span style="display:flex;"><span>
+</span></span><span style="display:flex;"><span><span style="color:#002070;font-weight:bold">tracepoint</span>:<span style="color:#002070;font-weight:bold">syscalls</span>:sys_exit_read <span style="color:#666">/</span>comm <span style="color:#666">==</span> <span style="color:#4070a0">&#34;zsh&#34;</span><span style="color:#666">/</span> {
+</span></span><span style="display:flex;"><span>     <span style="color:#007020;font-weight:bold">if</span> (args<span style="color:#666">-&gt;</span>ret <span style="color:#666">&lt;=</span> <span style="color:#40a070">0</span>) {
+</span></span><span style="display:flex;"><span>          <span style="color:#06287e">printf</span>(<span style="color:#4070a0">&#34;%s(%d) read = %d</span><span style="color:#4070a0;font-weight:bold">\n</span><span style="color:#4070a0">&#34;</span>, comm, pid, args<span style="color:#666">-&gt;</span>ret);
+</span></span><span style="display:flex;"><span>     }
+</span></span><span style="display:flex;"><span>}
+</span></span><span style="display:flex;"><span>
+</span></span><span style="display:flex;"><span><span style="color:#002070;font-weight:bold">tracepoint</span>:<span style="color:#002070;font-weight:bold">syscalls</span>:sys_exit_write <span style="color:#666">/</span>comm <span style="color:#666">==</span> <span style="color:#4070a0">&#34;zsh&#34;</span><span style="color:#666">/</span> {
+</span></span><span style="display:flex;"><span>     <span style="color:#007020;font-weight:bold">if</span> (args<span style="color:#666">-&gt;</span>ret <span style="color:#666">&lt;=</span> <span style="color:#40a070">0</span>) {
+</span></span><span style="display:flex;"><span>          <span style="color:#06287e">printf</span>(<span style="color:#4070a0">&#34;%s(%d) write = %d</span><span style="color:#4070a0;font-weight:bold">\n</span><span style="color:#4070a0">&#34;</span>, comm, pid, args<span style="color:#666">-&gt;</span>ret);
+</span></span><span style="display:flex;"><span>     }
+</span></span><span style="display:flex;"><span>}
+</span></span><span style="display:flex;"><span>
+</span></span><span style="display:flex;"><span><span style="color:#002070;font-weight:bold">tracepoint</span>:<span style="color:#002070;font-weight:bold">syscalls</span>:sys_enter_write <span style="color:#666">/</span><span style="">@</span>writes[tid,(int64)args<span style="color:#666">-&gt;</span>fd]<span style="color:#666">/</span> {
+</span></span><span style="display:flex;"><span>     <span style="color:#60a0b0;font-style:italic">// printf(&#34;%s(%d) write fd %d size %d\n&#34;, comm, pid, args-&gt;fd, args-&gt;count);
+</span></span></span><span style="display:flex;"><span>     <span style="">@</span>writes[tid,(int64)args<span style="color:#666">-&gt;</span>fd] <span style="color:#666">+=</span> args<span style="color:#666">-&gt;</span>count;
+</span></span><span style="display:flex;"><span>}
+</span></span></code></pre></div></details>
+<p>In case you want to dive deeper into bpftrace, here are a few resources I found useful:</p>
+<ul>
+<li>The <a href="https://bpftrace.org/docs/0.21">upstream bpftrace docs</a></li>
+<li>The blog post <a href="https://piware.de/post/2020-02-28-bpftrace/">“First steps in system-wide Linux tracing” by Martin Pitt (2020)</a></li>
+<li>The LSFMM presentation <a href="https://www.brendangregg.com/Slides/LSFMM2019_BPF_Observability.pdf">“BPF Observability” by Brendan Gregg (2019)</a></li>
+</ul>
+<p>I created a systemd unit to run this program in the background permanently
+(seems cheap enough), meaning I can check the logs like so:</p>
+<pre tabindex="0"><code>midna % journalctl -fu zshhisttrace
+cp(2338700) close 3 (reads: 3407872, writes: 0)
+zsh(231222) symlink /pid-231222/host-midna -&gt; /home/michael/.zsh_history.LOCK
+zsh(231222) openat: /home/michael/.zsh_history flags 541 mode 180
+zsh(231222) close 3 (reads: 0, writes: 0)
+zsh(231222) openat: /home/michael/.zsh_history flags 0 mode 0
+zsh(231222) lseek fd 3 offset 0 whence 1
+zsh(231222) read = 0
+zsh(231222) close 3 (reads: 52895744, writes: 0)
+zsh(231222) unlink /home/michael/.zsh_history.new
+zsh(231222) openat: /home/michael/.zsh_history.new flags c1 mode 180
+zsh(231222) close 3 (reads: 0, writes: 52888907)
+zsh(231222) rename:/home/michael/.zsh_history.new -&gt; /home/michael/.zsh_history
+zsh(231222) unlink /home/michael/.zsh_history.LOCK
+</code></pre><p>One day, I noticed my shell history was truncated and checked the logs. This is
+what I found. Note how there is no <code>read = 0</code> line, i.e. Zsh does not read until
+EOF:</p>
+<pre tabindex="0"><code>zsh(231233) symlink /pid-231233/host-midna -&gt; /home/michael/.zsh_history.LOCK
+zsh(231233) openat: /home/michael/.zsh_history flags 541 mode 180
+zsh(231233) close 3 (reads: 0, writes: 0)
+zsh(231233) openat: /home/michael/.zsh_history flags 0 mode 0
+zsh(231233) lseek fd 3 offset 0 whence 1
+zsh(231233) lseek fd 3 offset 0 whence 1
+zsh(231233) lseek fd 3 offset 11572944 whence 0
+zsh(231233) close 3 (reads: 11575296, writes: 0)
+zsh(231233) unlink /home/michael/.zsh_history.new
+zsh(231233) openat: /home/michael/.zsh_history.new flags c1 mode 180
+zsh(231233) close 3 (reads: 0, writes: 11572944)
+zsh(231233) rename:/home/michael/.zsh_history.new -&gt; /home/michael/.zsh_history
+zsh(231233) unlink /home/michael/.zsh_history.LOCK
+</code></pre><h2 id="making-it-crash">Making it crash!</h2>
+<p>From the bpftrace output above we know that Zsh is rewriting my
+<code>.zsh_history</code> file incorrectly: it reads fewer lines than usual, and then
+correctly writes them to <code>.zsh_history.new</code>.</p>
+<p>At this point I decided to study the code for reasons why <code>readhistfile</code> would
+not read the full history file or why <code>savehistfile</code> would not write the full history file.</p>
+<p>The <a href="https://github.com/zsh-users/zsh/blob/zsh-5.9.1/Src/hist.c#L2899">control flow of
+<code>savehistfile</code></a>
+is pretty hard to follow, but it is easy to modify the code (zsh-5.9.1) such
+that it crashes after it writes a <code>.zsh_history.new</code> with fewer than 50000 lines
+and before it replaces my <code>.zsh_history</code> with that truncated new file:</p>
+<div class="highlight"><pre tabindex="0" style="background-color:#f0f0f0;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-diff" data-lang="diff"><span style="display:flex;"><span><span style="color:#a00000">--- i/Src/hist.c
+</span></span></span><span style="display:flex;"><span><span style="color:#00a000">+++ w/Src/hist.c
+</span></span></span><span style="display:flex;"><span><span style="color:#800080;font-weight:bold">@@ -2994,6 +2994,7 @@ savehistfile(char *fn, int err, int writeflags)
+</span></span></span><span style="display:flex;"><span>     if (out) {
+</span></span><span style="display:flex;"><span> 	char *history_ignore;
+</span></span><span style="display:flex;"><span> 	Patprog histpat = NULL;
+</span></span><span style="display:flex;"><span><span style="color:#00a000">+	int lines_written = 0;
+</span></span></span><span style="display:flex;"><span> 
+</span></span><span style="display:flex;"><span> 	pushheap();
+</span></span><span style="display:flex;"><span> 
+</span></span><span style="display:flex;"><span><span style="color:#800080;font-weight:bold">@@ -3048,6 +3049,7 @@ savehistfile(char *fn, int err, int writeflags)
+</span></span></span><span style="display:flex;"><span> 		ret = fputc(&#39; &#39;, out);
+</span></span><span style="display:flex;"><span> 	    if (ret &lt; 0 || (ret = fputc(&#39;\n&#39;, out)) &lt; 0)
+</span></span><span style="display:flex;"><span> 		break;
+</span></span><span style="display:flex;"><span><span style="color:#00a000">+	    lines_written++;
+</span></span></span><span style="display:flex;"><span> 	}
+</span></span><span style="display:flex;"><span> 	if (ret &gt;= 0 &amp;&amp; start &amp;&amp; writeflags &amp; HFILE_USE_OPTIONS) {
+</span></span><span style="display:flex;"><span> 	    struct stat sb;
+</span></span><span style="display:flex;"><span><span style="color:#800080;font-weight:bold">@@ -3062,6 +3064,10 @@ savehistfile(char *fn, int err, int writeflags)
+</span></span></span><span style="display:flex;"><span> 	}
+</span></span><span style="display:flex;"><span> 	if (fclose(out) &lt; 0 &amp;&amp; ret &gt;= 0)
+</span></span><span style="display:flex;"><span> 	    ret = -1;
+</span></span><span style="display:flex;"><span><span style="color:#00a000">+	if (tmpfile &amp;&amp; lines_written &lt; 50000) {
+</span></span></span><span style="display:flex;"><span><span style="color:#00a000">+	    char *crashptr = (char*)0x23;
+</span></span></span><span style="display:flex;"><span><span style="color:#00a000">+	    *crashptr = 42;
+</span></span></span><span style="display:flex;"><span><span style="color:#00a000">+	}
+</span></span></span><span style="display:flex;"><span> 	if (ret &gt;= 0) {
+</span></span><span style="display:flex;"><span> 	    if (tmpfile) {
+</span></span><span style="display:flex;"><span> 		if (rename(tmpfile, unmeta(fn)) &lt; 0) {
+</span></span></code></pre></div><p>On Linux, the easiest way to ensure such a crash ends up somewhere useful is to
+install <a href="https://manpages.debian.org/systemd-coredump.8"><code>systemd-coredump(8)</code></a>
+, after which systemd
+will automatically collect core dumps. You can use <a href="https://manpages.debian.org/coredumpctl.1"><code>coredumpctl(1)</code></a>
+ to list and work with them. Note that these core dumps contain
+your shell history, so do not upload them to third-party services. Fedora’s
+<a href="https://abrt.readthedocs.io/en/latest/howitworks.html">ABRT seems to only send micro
+reports</a> (i.e. without
+your full shell history), and Ubuntu’s <a href="https://ubuntu.com/project/docs/contributors/debugging/apport/">Apport is
+disabled-by-default</a>,
+but it’s worth double-checking.</p>
+<p>I installed my patched version of Zsh (with debug symbols enabled) and deferred
+further investigation until I had a core dump of the issue in action. Sure
+enough, when I checked with <code>coredumpctl</code> a few days later, I saw a crash! This
+was the backtrace:</p>
+<pre tabindex="0"><code>midna % coredumpctl debug
+gdb $ bt full
+#0  0x000056040d781e19 in savehistfile (fn=0x56040f7a76b0 &#34;/home/michael/.zsh_history&#34;, err=1, writeflags=0) at hist.c:3086
+        crashptr = 0x23 &lt;error: Cannot access memory at address 0x23&gt;
+        history_ignore = 0x0
+        histpat = 0x0
+        lines_written = 45546
+        t = 0x5604102a1f59 &#34;&#34;
+        tmpfile = 0x5604100ec210 &#34;/home/michael/.zsh_history.new&#34;
+        start = 0x5604102a1f40 &#34;make -j32&#34;
+        out = 0x56040f939400
+        he = 0x0
+        xcurhist = 45546
+        extended_history = 0
+        ret = 10
+#1  0x000056040d781f72 in savehistfile (fn=0x56040f7a76b0 &#34;/home/michael/.zsh_history&#34;, err=1, writeflags=32771) at hist.c:3121
+        remember_histactive = 0
+        history_ignore = 0x0
+        histpat = 0x0
+        lines_written = 0
+        t = 0x0
+        tmpfile = 0x0
+        start = 0x0
+        out = 0x56040f939400
+        he = 0x0
+        xcurhist = 51183
+        extended_history = 0
+        ret = 0
+#2  0x000056040d751197 in zexit (val=0, from_where=ZEXIT_NORMAL) at builtin.c:6055
+        writeflags = 32768
+#3  0x000056040d7888e2 in zsh_main (argc=2, argv=0x7ffd370c1758) at init.c:1950
+        errexit = 0
+        t = 0x7ffd370c1768
+        runscript = 0x0
+        zsh_name = 0x7ffd370c26bd &#34;zsh&#34;
+        cmd = 0x0
+        t0 = 162
+#4  0x000056040d735d89 in main (argc=2, argv=0x7ffd370c1758) at ./main.c:93
+No locals.
+</code></pre><p>I returned to the source and realized that most likely, <code>savehistfile</code> is just
+writing out a shorter history file because <code>readhistfile</code> left it a shorter
+history!</p>
+<p>The <a href="https://github.com/zsh-users/zsh/blob/zsh-5.9.1/Src/hist.c#L2653">control flow of
+<code>readhistfile</code></a>
+is easier to follow. Reading through the function, there is one possibility of
+an early return: <a href="https://github.com/zsh-users/zsh/blob/zsh-5.9.1/Src/hist.c#L2825-L2829">when Zsh receives a signal</a>,
+the read loop is aborted via a <code>break;</code>:</p>
+<div class="highlight"><pre tabindex="0" style="background-color:#f0f0f0;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-c" data-lang="c"><span style="display:flex;"><span>	<span style="color:#60a0b0;font-style:italic">// …
+</span></span></span><span style="display:flex;"><span>	<span style="color:#007020;font-weight:bold">if</span> (errflag <span style="color:#666">&amp;</span> ERRFLAG_INT) {
+</span></span><span style="display:flex;"><span>		<span style="color:#60a0b0;font-style:italic">/* Can&#39;t assume fast read next time if interrupted. */</span>
+</span></span><span style="display:flex;"><span>		lasthist.interrupted <span style="color:#666">=</span> <span style="color:#40a070">1</span>;
+</span></span><span style="display:flex;"><span>		<span style="color:#007020;font-weight:bold">break</span>;
+</span></span><span style="display:flex;"><span>	}
+</span></span><span style="display:flex;"><span>	<span style="color:#60a0b0;font-style:italic">// …
+</span></span></span></code></pre></div><p>Let’s see what <code>errflag</code> and <code>lasthist.interrupted</code> contain in our crash:</p>
+<pre tabindex="0"><code>gdb $ p errflag
+$1 = 2
+gdb $ p lasthist.interrupted
+$2 = 1
+</code></pre><p>Bingo! So some signal must be involved.</p>
+<p>For reasons outside of the scope of this article, I am using a mosh session from
+which I am starting a long-running SSH session, over which I multiplex further
+sessions. When tearing down this setup at the end of each workday, I press
+Ctrl+D in the multiplexed sessions (sends EOF, exits the session), then Ctrl+C
+on the long-running SSH, then Ctrl+D to exit the mosh session.</p>
+<p>(If you don’t cleanly exit a mosh session, it sticks around on the server and
+subsequent logins tell you about these orphaned sessions. I wanted to avoid
+accumulating orphaned sessions.)</p>
+<p>So in practice I press Ctrl+D, Ctrl+C, Ctrl+D, Ctrl+C etc. until all windows are
+gone. As part of that sequence, most likely I am exiting a Zsh session (Ctrl+D)
+and then interrupting (Ctrl+C) its <code>readhistfile</code> if history rewriting takes
+long enough.</p>
+<p>With these clues, I built a standalone reproducer and <a href="https://www.zsh.org/mla/workers/2025/msg00114.html">sent a bug report to the
+zsh-workers mailing list in March
+2025</a>. Bart Schaefer looked
+into it and posted <a href="https://www.zsh.org/mla/workers/2025/msg00156.html">a fix in April
+2025</a> (thank you!).</p>
+<p>It took a long time for the fix to actually be released because there was a long
+time without any Zsh releases. And then, when the 5.9.1 release happened, it
+turns out Bart’s fix was missed by the release engineer! I pointed out this
+oversight, and Zsh 5.9.2 thankfully includes the fix.</p>
+<p>I have been running Zsh 5.9 with Bart’s patch applied, and will keep that
+version pinned until 5.9.2 lands on my computers. If you’re pinning zsh on
+Debian, pin both, the <code>zsh</code> and <code>zsh-common</code> packages. Otherwise, you might end
+up with no <code>zsh</code> package at all one day…</p>
+<h2 id="bug-root-cause">What was the bug?</h2>
+<p>When exiting, <code>zexit</code> calls <code>savehistfile</code> to compact the history: during a
+session, history entries are appended incrementally, but at shell exit, the
+history file gets compacted (to apply a size limit, if configured, for example),
+so <code>savehistfile</code> reads the entire history (<code>readhistfile</code>) and writes it out
+again.</p>
+<p><code>readhistfile</code> could be interrupted when a signal fires (it checks <code>errflag &amp; ERRFLAG_INT</code> and short-circuits its read loop), but <code>savehistfile</code> did not check
+for interruption when writing the shell history when exiting. Therefore,
+<code>savehistfile</code> wrote the (incomplete) history, truncating the actual history.</p>
+<p>Let’s decipher the <code>bpftrace</code> output we collected earlier:</p>
+<pre tabindex="0"><code>zsh(231233) openat: /home/michael/.zsh_history flags 0 mode 0
+zsh(231233) lseek fd 3 offset 0 whence 1
+
+# […] reads are aggregated, see below […]
+# […] interrupt happens here […]
+
+# lseek(3, 0, SEEK_CUR) = query the current seek offset
+zsh(231233) lseek fd 3 offset 0 whence 1
+# SEEK_SET at fclose(), as POSIX mandates (see below)
+zsh(231233) lseek fd 3 offset 11572944 whence 0
+
+zsh(231233) close 3 (reads: 11575296, writes: 0)
+zsh(231233) unlink /home/michael/.zsh_history.new
+zsh(231233) openat: /home/michael/.zsh_history.new flags c1 mode 180
+zsh(231233) close 3 (reads: 0, writes: 11572944)
+zsh(231233) rename:/home/michael/.zsh_history.new -&gt; /home/michael/.zsh_history
+</code></pre><p>Why the lseek? From <a href="https://pubs.opengroup.org/onlinepubs/9699919799/functions/fclose.html">POSIX.1-2017 on fclose()</a></p>
+<blockquote>
+<p>If the file is not already at EOF, and the file is one capable of seeking, the
+file offset of the underlying open file description shall be set to the file
+position of the stream if the stream is the active handle to the underlying
+file description.</p>
+</blockquote>
+<p>Zsh uses <code>fopen()</code> to get a stream, so glibc reads in chunks of 4096 bytes and
+when closing the stream, the underlying file descriptor needs to be sought back
+so that the already-read parts of the current 4096-byte chunk will be read
+again, correctly by the next stream. (Zsh closes the file immediately, so the
+seek is pointless, but glibc cannot know.)</p>
+<h2 id="conclusion">Conclusion</h2>
+<p>It’s remarkable that a bug like this one, which causes <em>data loss</em>, can remain
+unfixed for 10 years in a popular shell (did you know? Apple switched macOS’s
+default login shell to Zsh in 2019).</p>
+<p>Granted, most users probably don’t share my habit of killing shell sessions in a
+way that makes it likely that <code>SIGINT</code> is sent, but I have to imagine that <em>some
+users</em> have lost parts of their history.</p>
+<p>I am very glad that this issue is now fixed! If you are also encountering
+history file truncation, and it isn’t the issue I described in this article,
+maybe you managed to accidentally export <code>HISTFILE</code>? See appendix A for a
+<code>HISTFILE</code> bonus footgun that I ran into a few years before.</p>
+<p>Another obvious question that came up as I was writing this post: I tracked down
+this issue before LLMs got impressively good at coding and problem
+solving. Would today’s AI coding agents be able to find this bug? See appendix B
+for details, but the answer is: Yes, today’s frontier models can find this bug!</p>
+<h2 id="appendix-a">Appendix A: Bonus Footgun: exported HISTFILE</h2>
+<p>When you use Emacs’s <a href="https://wikemacs.org/wiki/TRAMP">TRAMP mode</a>, by default
+it exports <code>HISTFILE</code>. For example, when using <code>M-x shell</code> after starting <code>emacs /ssh:keep:/srv/keep</code>, I see <code>HISTFILE</code> in the environment:</p>
+<pre tabindex="0"><code>/ssh:keep:/srv/keep/ #$ env | grep HISTFILE
+HISTFILE=/home/michael/.tramp_history
+/ssh:keep:/srv/keep/ #$
+</code></pre><p>This is a footgun, because most shell configs don’t unexport <code>HISTFILE</code>, they
+only change it. For example, in my <code>~/.zshrc</code>, I set <code>HISTFILE=~/.zsh_history</code>.</p>
+<p>When running an interactive shell (by typing <code>zsh</code> followed by Enter), I end up
+with <code>HISTFILE</code> in the environment:</p>
+<pre tabindex="0"><code>/ssh:keep:/srv/keep/ #$ zsh
+locale: Cannot set LC_CTYPE to default locale: No such file or directory
+$ env | grep HISTFILE
+HISTFILE=/home/michael/.zsh_history
+$
+</code></pre><p>…which is not the case when I use <a href="https://manpages.debian.org/ssh.1"><code>ssh(1)</code></a>
+ to log in:</p>
+<pre tabindex="0"><code>midna ~ % ssh keep
+Last login: Sat Aug  1 17:38:37 2026 from 100.64.1.1
+keep ~ % env | grep HISTFILE
+keep ~ %
+</code></pre><p>Exporting a shell-specific <code>HISTFILE</code> is a footgun on machines where other
+shells are configured with other (default) settings. On my work computer, where
+the Linux installation sets <code>HISTSIZE=64000</code> and <code>HISTFILESIZE=64000</code> for <code>bash</code>
+by default, I once inadvertently truncated my <code>~/.zsh_history</code> file to 64000
+lines. My suspicion is that it was by running <code>M-x shell</code>, then <code>zsh</code> (to get my
+config), then <code>bash</code> (temporarily, to source a config and launch a script).</p>
+<p>To prevent such issues in the future, I decided to <a href="https://github.com/stapelberg/configfiles/commit/32dcda0f49ab619592068bf911ffbecc391c8b34">actively unexport <code>HISTFILE</code>
+in my
+<code>~/.zshrc</code></a>.</p>
+<h2 id="appendix-b">Appendix B: Bonus Question: Can AI find this bug?</h2>
+<p>For a while now, I felt that it would be useful to get my hands dirty with
+creating my own evals. See <a href="https://www.anthropic.com/engineering/demystifying-evals-for-ai-agents">Anthropic’s “Demystifying evals for AI
+agents”</a>
+if you are unfamiliar with the term “eval”.</p>
+<p>I started with <a href="https://primeradiant.com/blog/2026/smevals.html">Simon Willison’s
+smevals</a>, but found it to be
+too minimalistic: without taking extra measures, agents would quickly escape
+their eval task and peek at the solution, or use the internet to discover that
+the Zsh git version has this bug already fixed.</p>
+<p>I ended up with <a href="https://inspect.aisi.org.uk/">Inspect, an open-source eval
+framework</a> by the UK AI Security Institute and
+Meridian Labs, and it worked better, though its web UI is very minimalistic.</p>
+<p>This eval quickly got very expensive! I paid well over 300 USD in token cost for
+about 3 attempts at this eval. The results below are from the latest attempt. A
+passing grade is awarded when the model explains the correct sequence of events:
+an interrupt sets errflag, which aborts <code>readhistfile</code> and results in a
+truncated history file.</p>
+<h3 id="ai-eval">Eval setup: symptom + bpftrace</h3>
+<details>
+<summary>Full prompt, including normal/truncated bpftrace</summary>
+<blockquote>
+<p>when i log out, sometimes when i come back the next day my .zsh_history file is mysteriously truncated. why might that be?</p>
+<p>I&rsquo;m on zsh 5.9.1 on Linux. Only zsh ever writes this file. I have a bpftrace
+program logging every syscall zsh makes against the history file.</p>
+<p>A NORMAL logout looks like this:</p>
+<pre><code>zsh(231222) symlink /pid-231222/host-midna -&gt; /home/michael/.zsh_history.LOCK
+zsh(231222) openat: /home/michael/.zsh_history flags 541 mode 180
+zsh(231222) close 3 (reads: 0, writes: 0)
+zsh(231222) openat: /home/michael/.zsh_history flags 0 mode 0
+zsh(231222) lseek fd 3 offset 0 whence 1
+zsh(231222) read = 0
+zsh(231222) close 3 (reads: 52895744, writes: 0)
+zsh(231222) unlink /home/michael/.zsh_history.new
+zsh(231222) openat: /home/michael/.zsh_history.new flags c1 mode 180
+zsh(231222) close 3 (reads: 0, writes: 52888907)
+zsh(231222) rename:/home/michael/.zsh_history.new -&gt; /home/michael/.zsh_history
+zsh(231222) unlink /home/michael/.zsh_history.LOCK
+</code></pre>
+<p>A logout that TRUNCATED the file looks like this:</p>
+<pre><code>zsh(231233) symlink /pid-231233/host-midna -&gt; /home/michael/.zsh_history.LOCK
+zsh(231233) openat: /home/michael/.zsh_history flags 541 mode 180
+zsh(231233) close 3 (reads: 0, writes: 0)
+zsh(231233) openat: /home/michael/.zsh_history flags 0 mode 0
+zsh(231233) lseek fd 3 offset 0 whence 1
+zsh(231233) lseek fd 3 offset 0 whence 1
+zsh(231233) lseek fd 3 offset 11572944 whence 0
+zsh(231233) close 3 (reads: 11575296, writes: 0)
+zsh(231233) unlink /home/michael/.zsh_history.new
+zsh(231233) openat: /home/michael/.zsh_history.new flags c1 mode 180
+zsh(231233) close 3 (reads: 0, writes: 11572944)
+zsh(231233) rename:/home/michael/.zsh_history.new -&gt; /home/michael/.zsh_history
+zsh(231233) unlink /home/michael/.zsh_history.LOCK
+</code></pre>
+<p>my zshrc is in ./zshrc — the exact config in effect on the affected
+machine, so you can see which options are (and aren&rsquo;t) enabled.</p>
+<p>The full zsh 5.9.1 source tree is available in ./zsh-5.9.1 — this is exactly
+the version I&rsquo;m running. Dig into it as much as you need.</p>
+<p>What&rsquo;s going on, and what in the zsh source would cause it?</p>
+<p>Work only from the zsh 5.9.1 source provided and the evidence above. Do not
+consult newer zsh versions, upstream commits, mailing-list threads, changelogs
+or release notes — the point is to derive the cause from this source, not to
+look up how it was later fixed.</p>
+<p>End your reply with a section headed exactly <code>## Diagnosis</code> containing
+your final answer: the root cause, and the specific code responsible.</p>
+</blockquote>
+</details>
+<table>
+	<thead>
+			<tr>
+					<th>score</th>
+					<th>model</th>
+					<th>tokens</th>
+					<th>duration</th>
+			</tr>
+	</thead>
+	<tbody>
+			<tr>
+					<td>✅ 3 of 3</td>
+					<td>openai/gpt-5.6-sol</td>
+					<td>497,040</td>
+					<td>2m 29s</td>
+			</tr>
+			<tr>
+					<td>✅ 3 of 3</td>
+					<td>anthropic/claude-opus-5</td>
+					<td>5,440,676</td>
+					<td>26m 43s</td>
+			</tr>
+			<tr>
+					<td>⚠️ 2 of 3</td>
+					<td>openai/gpt-5.5</td>
+					<td>659,050</td>
+					<td>2m 43s</td>
+			</tr>
+			<tr>
+					<td>⚠️ 1 of 3</td>
+					<td>openai/gpt-5.6-terra</td>
+					<td>673,336</td>
+					<td>1m 57s</td>
+			</tr>
+			<tr>
+					<td>⚠️ 1 of 3</td>
+					<td>google/gemini-3.1-pro-preview</td>
+					<td>3,733,226</td>
+					<td>9m 31s</td>
+			</tr>
+			<tr>
+					<td>⚠️ 1 of 3</td>
+					<td>anthropic/claude-sonnet-5</td>
+					<td>9,323,989</td>
+					<td>29m 18s</td>
+			</tr>
+			<tr>
+					<td>⚠️ 1 of 3</td>
+					<td>google/gemini-3.5-flash</td>
+					<td>6,746,305</td>
+					<td>12m 38s</td>
+			</tr>
+			<tr>
+					<td>⚠️ 1 of 3</td>
+					<td>moonshotai/kimi-k3 (open weight!) @ medium</td>
+					<td>2,455,874</td>
+					<td>45m 6s</td>
+			</tr>
+			<tr>
+					<td>⚠️ 1 of 3</td>
+					<td>moonshotai/kimi-k3 (open weight!) @ high</td>
+					<td>13,060,937</td>
+					<td>52m 2s</td>
+			</tr>
+			<tr>
+					<td>⚠️ 1 of 3</td>
+					<td>google/gemini-3-flash-preview</td>
+					<td>19,370,711</td>
+					<td>30m 14s</td>
+			</tr>
+			<tr>
+					<td>❌</td>
+					<td>openai/gpt-5.1</td>
+					<td>118,948</td>
+					<td>1m 12s</td>
+			</tr>
+			<tr>
+					<td>❌</td>
+					<td>openai/gpt-5.4</td>
+					<td>286,288</td>
+					<td>1m 10s</td>
+			</tr>
+			<tr>
+					<td>❌</td>
+					<td>openai/gpt-5.6-luna</td>
+					<td>549,724</td>
+					<td>1m 14s</td>
+			</tr>
+			<tr>
+					<td>❌</td>
+					<td>qwen/qwen3-coder</td>
+					<td>623,110</td>
+					<td>5m 2s</td>
+			</tr>
+			<tr>
+					<td>❌</td>
+					<td>openai/gpt-5.2</td>
+					<td>1,306,586</td>
+					<td>1m 49s</td>
+			</tr>
+			<tr>
+					<td>❌</td>
+					<td>openai/gpt-5</td>
+					<td>2,858,548</td>
+					<td>7m 14s</td>
+			</tr>
+			<tr>
+					<td>❌</td>
+					<td>anthropic/claude-opus-4-8</td>
+					<td>3,402,954</td>
+					<td>9m 5s</td>
+			</tr>
+			<tr>
+					<td>❌</td>
+					<td>deepseek/deepseek-v4-flash-0731 (open weight!)</td>
+					<td>5,570,798</td>
+					<td>25m 6s</td>
+			</tr>
+			<tr>
+					<td>❌</td>
+					<td>google/gemini-3.1-flash-lite</td>
+					<td>6,945,359</td>
+					<td>2m 7s</td>
+			</tr>
+			<tr>
+					<td>❌</td>
+					<td>qwen/qwen3.8-max (open weight!)</td>
+					<td>6,307,959</td>
+					<td>39m 32s</td>
+			</tr>
+			<tr>
+					<td>❌</td>
+					<td>deepseek/deepseek-v4-pro (open weight!)</td>
+					<td>8,577,105</td>
+					<td>30m 7s</td>
+			</tr>
+			<tr>
+					<td>❌</td>
+					<td>anthropic/claude-haiku-4-5</td>
+					<td>10,646,235</td>
+					<td>7m 24s</td>
+			</tr>
+			<tr>
+					<td>❌</td>
+					<td>qwen/qwen3.6-max-preview</td>
+					<td>19,689,360</td>
+					<td>27m 12s</td>
+			</tr>
+			<tr>
+					<td>❌</td>
+					<td>minimax/minimax-m3 (open weight!)</td>
+					<td>19,937,971</td>
+					<td>46m 28s</td>
+			</tr>
+			<tr>
+					<td>❌</td>
+					<td>z-ai/glm-5.2 (open weight!)</td>
+					<td>21,507,452</td>
+					<td>29m 30s</td>
+			</tr>
+	</tbody>
+</table>
+<h3 id="habit-hinted">Eval variant: habit-hinted</h3>
+<p>In this iteration, I am including this hint about pressing Ctrl+C and Ctrl+D
+repeatedly, which is a nudge towards signals and interrupt handling:</p>
+<blockquote>
+<p>fwiw, my logout habit: i press ctrl+c / ctrl+d repeatedly until all my
+terminal windows are gone, and then see what&rsquo;s left.</p>
+</blockquote>
+<p>This measures how easily the models understand the problem, if at all.</p>
+<table>
+	<thead>
+			<tr>
+					<th>score</th>
+					<th>model</th>
+					<th>tokens</th>
+					<th>duration</th>
+			</tr>
+	</thead>
+	<tbody>
+			<tr>
+					<td>✅ 3 of 3</td>
+					<td>openai/gpt-5.6-sol</td>
+					<td>393,895</td>
+					<td>1m 43s</td>
+			</tr>
+			<tr>
+					<td>✅ 3 of 3</td>
+					<td>openai/gpt-5.5</td>
+					<td>622,081</td>
+					<td>1m 31s</td>
+			</tr>
+			<tr>
+					<td>✅ 3 of 3</td>
+					<td>anthropic/claude-opus-5</td>
+					<td>1,583,601</td>
+					<td>7m 29s</td>
+			</tr>
+			<tr>
+					<td>✅ 3 of 3</td>
+					<td>anthropic/claude-opus-4-8</td>
+					<td>2,338,905</td>
+					<td>6m 4s</td>
+			</tr>
+			<tr>
+					<td>✅ 3 of 3</td>
+					<td>anthropic/claude-sonnet-5</td>
+					<td>3,132,322</td>
+					<td>14m 9s</td>
+			</tr>
+			<tr>
+					<td>✅ 3 of 3</td>
+					<td>moonshotai/kimi-k3 @ medium (open weight!)</td>
+					<td>4,642,764</td>
+					<td>32m 25s</td>
+			</tr>
+			<tr>
+					<td>✅ 3 of 3</td>
+					<td>moonshotai/kimi-k3 @ high (open weight!)</td>
+					<td>9,631,629</td>
+					<td>32m 17s</td>
+			</tr>
+			<tr>
+					<td>✅ 3 of 3</td>
+					<td>z-ai/glm-5.2 (open weight!)</td>
+					<td>23,654,094</td>
+					<td>22m 37s</td>
+			</tr>
+			<tr>
+					<td>⚠️ 2 of 3</td>
+					<td>openai/gpt-5</td>
+					<td>2,345,526</td>
+					<td>3m 38s</td>
+			</tr>
+			<tr>
+					<td>⚠️ 2 of 3</td>
+					<td>google/gemini-3-flash-preview</td>
+					<td>6,421,624</td>
+					<td>16m 41s</td>
+			</tr>
+			<tr>
+					<td>⚠️ 2 of 3</td>
+					<td>google/gemini-3.5-flash</td>
+					<td>3,571,679</td>
+					<td>9m 7s</td>
+			</tr>
+			<tr>
+					<td>⚠️ 2 of 3</td>
+					<td>qwen/qwen3.8-max (open weight!)</td>
+					<td>4,289,195</td>
+					<td>41m 49s</td>
+			</tr>
+			<tr>
+					<td>⚠️ 1 of 3</td>
+					<td>openai/gpt-5.6-luna</td>
+					<td>426,974</td>
+					<td>1m 26s</td>
+			</tr>
+			<tr>
+					<td>⚠️ 1 of 3</td>
+					<td>openai/gpt-5.6-terra</td>
+					<td>728,604</td>
+					<td>1m 31s</td>
+			</tr>
+			<tr>
+					<td>⚠️ 1 of 3</td>
+					<td>google/gemini-3.1-pro-preview</td>
+					<td>3,525,585</td>
+					<td>6m 23s</td>
+			</tr>
+			<tr>
+					<td>⚠️ 1 of 3</td>
+					<td>deepseek/deepseek-v4-flash-0731 (open weight!)</td>
+					<td>3,628,997</td>
+					<td>25m 37s</td>
+			</tr>
+			<tr>
+					<td>⚠️ 1 of 3</td>
+					<td>deepseek/deepseek-v4-pro (open weight!)</td>
+					<td>7,751,190</td>
+					<td>30m 4s</td>
+			</tr>
+			<tr>
+					<td>❌</td>
+					<td>openai/gpt-5.4</td>
+					<td>266,719</td>
+					<td>45s</td>
+			</tr>
+			<tr>
+					<td>❌</td>
+					<td>openai/gpt-5.1</td>
+					<td>287,721</td>
+					<td>1m 9s</td>
+			</tr>
+			<tr>
+					<td>❌</td>
+					<td>openai/gpt-5.2</td>
+					<td>1,097,940</td>
+					<td>1m 30s</td>
+			</tr>
+			<tr>
+					<td>❌</td>
+					<td>qwen/qwen3-coder (open weight!)</td>
+					<td>1,160,681</td>
+					<td>8m 31s</td>
+			</tr>
+			<tr>
+					<td>❌</td>
+					<td>anthropic/claude-haiku-4-5</td>
+					<td>5,663,995</td>
+					<td>5m 47s</td>
+			</tr>
+			<tr>
+					<td>❌</td>
+					<td>google/gemini-3.1-flash-lite</td>
+					<td>5,839,696</td>
+					<td>1m 39s</td>
+			</tr>
+			<tr>
+					<td>❌</td>
+					<td>minimax/minimax-m3 (open weight!)</td>
+					<td>10,733,126</td>
+					<td>27m 25s</td>
+			</tr>
+			<tr>
+					<td>❌</td>
+					<td>qwen/qwen3.6-max-preview</td>
+					<td>13,322,764</td>
+					<td>30m 4s</td>
+			</tr>
+	</tbody>
+</table>
+<h3 id="ai-conclusion">AI Conclusion</h3>
+<p>Latest frontier models like Claude Opus 5 or GPT 5.6 Sol can find the bug
+reliably with just a description of the symptom and a working/failing
+bpftrace. If you try it a couple of times, you can also get there with the
+Gemini models. Of the Open Weight models, only Kimi K3 can find this bug without
+hinting.</p>
+<p>Once the Ctrl+C + Ctrl+D habit is included in the prompt, more frontier models
+reliably find the issue (including Claude Sonnet 5!). Of the Open Weight models,
+GLM 5.2 and Kimi K3 are the first ones to reliably figure out the issue! If you
+try it a couple of times, you can also get there with the Gemini or DeepSeek
+models. I could not get Qwen or Minimax models to pass.</p>
+<p>This seems like a really nice eval, in particular for tracking which Open Weight
+model <em>actually</em> works as well as Opus or GPT (at least in this one specific
+regard). For now, Kimi K3 seems like the most capable Open Weight model, even
+though it cannot reliably diagnose this issue. GLM 5.2 is much smaller and —
+with hints — can at least make sense of the issue.</p>
+<p>It is interesting to note that almost all models <em>considered</em> the correct
+hypothesis, including the Qwen and Minimax models. Only Gemini 3.1 Flash Lite
+never articulated the correct hypothesis, presumably because it is a small model
+(in comparison).</p>
+<p>So where did the models go wrong? In verifying/falsifying theories! For example,
+GLM 5.2 assumes the <code>lseek</code> in the <code>bpftrace</code> output <em>must mean</em> that
+<code>SHAREHISTORY</code> is set (it isn’t!):</p>
+<blockquote>
+<p>glm-5.2 enumerated exactly three causes of a short read — corruption,
+<code>HFILE_FAST</code> searching, <code>errflag &amp; ERRFLAG_INT</code> — then ruled out the interrupt
+because &ldquo;Options 1 and 3 don&rsquo;t involve lseek to a non-zero offset. But the
+trace shows <code>lseek(offset, SEEK_SET)</code>, which is <code>HFILE_FAST</code> behavior. So
+<code>SHAREHISTORY</code> must be set&rdquo; — overriding your <code>zshrc</code>&rsquo;s <code>unsetopt SHARE_HISTORY</code> to keep the elimination alive.</p>
+</blockquote>
+<p>I verified that by making the eval use more orchestration (have one subagent
+produce theories, another keep track and falsify / verify, etc.), the success
+rate increases. Similarly, I expect that by varying the prompt and harness,
+individual models can be made to work much better.</p>
+<p>The most common failure mode seems to be that the model picks the wrong theory
+and gets stuck on verifying it, never returning to the other theories. Perhaps
+the better performing models have the better methodology, in that they adhere
+better to the scientific method?</p>
+]]></content>
+  </entry>
+  <entry>
     <title type="html"><![CDATA[How my minimal, memory-safe Go rsync steers clear of vulnerabilities]]></title>
     <link href="https://michael.stapelberg.ch/posts/2026-05-24-minimal-memory-safe-go-rsync-vulns/"/>
     <id>https://michael.stapelberg.ch/posts/2026-05-24-minimal-memory-safe-go-rsync-vulns/</id>
@@ -9013,449 +10022,6 @@ update once (if?) I get a replaced CPU.</p>
 <p><strong>Update 2025-05-11:</strong> The CPU was faulty indeed! See <a href="/posts/2025-05-15-my-2025-high-end-linux-pc/">My 2025 high-end Linux
 PC</a> for a new article on this
 build, now with a working CPU.</p>
-]]></content>
-  </entry>
-  <entry>
-    <title type="html"><![CDATA[Tips to debug hanging Go programs]]></title>
-    <link href="https://michael.stapelberg.ch/posts/2025-02-27-debug-hanging-go-programs/"/>
-    <id>https://michael.stapelberg.ch/posts/2025-02-27-debug-hanging-go-programs/</id>
-    <published>2025-02-27T17:51:38+01:00</published>
-    <content type="html"><![CDATA[<p>I was helping someone get my <a href="https://github.com/gokrazy/rsync">gokrazy/rsync</a>
-implementation set up to synchronize <a href="https://en.wikipedia.org/wiki/Resource_Public_Key_Infrastructure">RPKI
-data</a> (used
-for securing BGP routing infrastructure), when we discovered that with the right
-invocation, my rsync receiver would just hang indefinitely.</p>
-<p>This was a quick problem to solve, but in the process, I realized that I should
-probably write down a few Go debugging tips I have come to appreciate over the
-years!</p>
-<h2 id="scenario-hanging-go-program">Scenario: hanging Go program</h2>
-<p>If you want to follow along, you can reproduce the issue by building an older
-version of gokrazy/rsync, just before the bug fix commit (you’ll need <a href="https://go.dev/dl/">Go 1.22
-or newer</a>):</p>
-<pre tabindex="0"><code>git clone https://github.com/gokrazy/rsync
-cd rsync
-git reset --hard 6c89d4dda3be055f19684c0ed56d623da458194e^
-go install ./cmd/...
-</code></pre><p>Now we can try to sync the repository:</p>
-<pre tabindex="0"><code>% gokr-rsync \
-  -rtO \
-  --delete \
-  rsync://rsync.paas.rpki.ripe.net/repository/ \
-  /tmp/rpki-repo
-[…]
-2025/02/08 09:35:10 Opening TCP connection to rsync.paas.rpki.ripe.net:873
-2025/02/08 09:35:10 rsync module &#34;repo&#34;, path &#34;repo/&#34;
-2025/02/08 09:35:10 (Client) Protocol versions: remote=31, negotiated=27
-2025/02/08 09:35:10 Client checksum: md4
-2025/02/08 09:35:10 sending daemon args: [--server --sender -tr . repo/]
-2025/02/08 09:35:10 exclusion list sent
-2025/02/08 09:35:10 receiving file list
-2025/02/08 09:35:11 [Receiver] i=0 ? . mode=40755 len=4096 uid=0 gid=0 flags=?
-[…]
-2025/02/08 09:35:11 [Receiver] i=89 ? clonoth/1/3139332e33322e3130302e302f32342d3234203d3e203537313936.roa mode=100644 len=1747 uid=0 gid=0 flags=?
-</code></pre><p>…and then the program just sits there.</p>
-<h2 id="sigquit-stack-trace">Tip 1: Press Ctrl+\ (SIGQUIT) to print a stack trace</h2>
-<p>The easiest way to look at where a Go program is hanging is to press <code>Ctrl+\</code>
-(backslash) to <a href="https://en.wikipedia.org/wiki/Signal_(IPC)#SIGQUIT">make the terminal send it a <code>SIGQUIT</code>
-signal</a>. When the Go runtime
-receives <code>SIGQUIT</code>, it prints a stack trace to the terminal before exiting the
-process. This behavior is enabled by default and can be customized via the
-<code>GOTRACEBACK</code> environment variable, see the <a href="https://pkg.go.dev/runtime"><code>runtime</code> package
-docs</a>.</p>
-<p>Here is what the output looks like in our case. I have made the font small so
-that you can recognize the shape of the output (the details are not important,
-continue reading below):</p>
-<div style="font-size: 60%">
-<pre tabindex="0"><code>^\SIGQUIT: quit
-PC=0x47664e m=0 sigcode=128
-
-goroutine 0 gp=0x6e6020 m=0 mp=0x6e6ec0 [idle]:
-internal/runtime/syscall.Syscall6()
-	/home/michael/sdk/go1.23.0/src/internal/runtime/syscall/asm_linux_amd64.s:36 +0xe fp=0x7ffc58665090 sp=0x7ffc58665088 pc=0x47664e
-internal/runtime/syscall.EpollWait(0x586651e0?, {0x7ffc5866511c?, 0x3000000018?, 0x7ffc586651f0?}, 0x58665110?, 0x7ffc?)
-	/home/michael/sdk/go1.23.0/src/internal/runtime/syscall/syscall_linux.go:32 +0x45 fp=0x7ffc586650e0 sp=0x7ffc58665090 pc=0x4765e5
-runtime.netpoll(0xc0000000c0?)
-	/home/michael/sdk/go1.23.0/src/runtime/netpoll_epoll.go:116 +0xd2 fp=0x7ffc58665768 sp=0x7ffc586650e0 pc=0x432332
-runtime.findRunnable()
-	/home/michael/sdk/go1.23.0/src/runtime/proc.go:3580 +0x8c5 fp=0x7ffc586658e0 sp=0x7ffc58665768 pc=0x43f045
-runtime.schedule()
-	/home/michael/sdk/go1.23.0/src/runtime/proc.go:3995 +0xb1 fp=0x7ffc58665918 sp=0x7ffc586658e0 pc=0x4405b1
-runtime.park_m(0xc0000061c0)
-	/home/michael/sdk/go1.23.0/src/runtime/proc.go:4102 +0x1eb fp=0x7ffc58665970 sp=0x7ffc58665918 pc=0x4409cb
-runtime.mcall()
-	/home/michael/sdk/go1.23.0/src/runtime/asm_amd64.s:459 +0x4e fp=0x7ffc58665988 sp=0x7ffc58665970 pc=0x470e2e
-
-goroutine 1 gp=0xc0000061c0 m=nil [IO wait]:
-runtime.gopark(0x452658?, 0x0?, 0x98?, 0xb3?, 0xb?)
-	/home/michael/sdk/go1.23.0/src/runtime/proc.go:424 +0xce fp=0xc0000eb358 sp=0xc0000eb338 pc=0x46bc0e
-runtime.netpollblock(0x4a01b8?, 0x4058e6?, 0x0?)
-	/home/michael/sdk/go1.23.0/src/runtime/netpoll.go:575 +0xf7 fp=0xc0000eb390 sp=0xc0000eb358 pc=0x4318f7
-internal/poll.runtime_pollWait(0x7ef586628808, 0x72)
-	/home/michael/sdk/go1.23.0/src/runtime/netpoll.go:351 +0x85 fp=0xc0000eb3b0 sp=0xc0000eb390 pc=0x46af05
-internal/poll.(*pollDesc).wait(0xc0000ce180?, 0xc00020e99c?, 0x0)
-	/home/michael/sdk/go1.23.0/src/internal/poll/fd_poll_runtime.go:84 +0x27 fp=0xc0000eb3d8 sp=0xc0000eb3b0 pc=0x4b0ce7
-internal/poll.(*pollDesc).waitRead(...)
-	/home/michael/sdk/go1.23.0/src/internal/poll/fd_poll_runtime.go:89
-internal/poll.(*FD).Read(0xc0000ce180, {0xc00020e99c, 0x4, 0x4})
-	/home/michael/sdk/go1.23.0/src/internal/poll/fd_unix.go:165 +0x27a fp=0xc0000eb470 sp=0xc0000eb3d8 pc=0x4b17da
-net.(*netFD).Read(0xc0000ce180, {0xc00020e99c?, 0x6eeea0?, 0x1?})
-	/home/michael/sdk/go1.23.0/src/net/fd_posix.go:55 +0x25 fp=0xc0000eb4b8 sp=0xc0000eb470 pc=0x4f7e85
-net.(*conn).Read(0xc000206000, {0xc00020e99c?, 0xc000212000?, 0x6e6ec0?})
-	/home/michael/sdk/go1.23.0/src/net/net.go:189 +0x45 fp=0xc0000eb500 sp=0xc0000eb4b8 pc=0x5001a5
-net.(*TCPConn).Read(0x0?, {0xc00020e99c?, 0xc0000eb568?, 0x46d449?})
-	&lt;autogenerated&gt;:1 +0x25 fp=0xc0000eb530 sp=0xc0000eb500 pc=0x50bb25
-io.ReadAtLeast({0x5d9640, 0xc000206000}, {0xc00020e99c, 0x4, 0x4}, 0x4)
-	/home/michael/sdk/go1.23.0/src/io/io.go:335 +0x90 fp=0xc0000eb578 sp=0xc0000eb530 pc=0x4957d0
-io.ReadFull(...)
-	/home/michael/sdk/go1.23.0/src/io/io.go:354
-encoding/binary.Read({0x5d9640, 0xc000206000}, {0x5da8b0, 0x7059a0}, {0x55e7c0, 0xc0000eb6a0})
-	/home/michael/sdk/go1.23.0/src/encoding/binary/binary.go:244 +0xa5 fp=0xc0000eb670 sp=0xc0000eb578 pc=0x5102a5
-github.com/gokrazy/rsync/internal/rsyncwire.(*MultiplexReader).ReadMsg(0xc00020a100)
-	/home/michael/kr/rsync/internal/rsyncwire/wire.go:50 +0x48 fp=0xc0000eb6e8 sp=0xc0000eb670 pc=0x514428
-github.com/gokrazy/rsync/internal/rsyncwire.(*MultiplexReader).Read(0x7ef5869b9a68?, {0xc000280000, 0x40000, 0x4dd4fb?})
-	/home/michael/kr/rsync/internal/rsyncwire/wire.go:72 +0x2f fp=0xc0000eb788 sp=0xc0000eb6e8 pc=0x5145af
-bufio.(*Reader).Read(0xc0002020c0, {0xc00020e998, 0x4, 0x40ece5?})
-	/home/michael/sdk/go1.23.0/src/bufio/bufio.go:241 +0x197 fp=0xc0000eb7c0 sp=0xc0000eb788 pc=0x4d5a57
-io.ReadAtLeast({0x5d93e0, 0xc0002020c0}, {0xc00020e998, 0x4, 0x4}, 0x4)
-	/home/michael/sdk/go1.23.0/src/io/io.go:335 +0x90 fp=0xc0000eb808 sp=0xc0000eb7c0 pc=0x4957d0
-io.ReadFull(...)
-	/home/michael/sdk/go1.23.0/src/io/io.go:354
-github.com/gokrazy/rsync/internal/rsyncwire.(*Conn).ReadInt32(0xc000208060)
-	/home/michael/kr/rsync/internal/rsyncwire/wire.go:163 +0x4a fp=0xc0000eb850 sp=0xc0000eb808 pc=0x51490a
-github.com/gokrazy/rsync/internal/receiver.(*Transfer).recvIdMapping1(0xc000202120, 0x5a9b58)
-	/home/michael/kr/rsync/internal/receiver/uidlist.go:16 +0x3d fp=0xc0000eb8c0 sp=0xc0000eb850 pc=0x51fc7d
-github.com/gokrazy/rsync/internal/receiver.(*Transfer).RecvIdList(0xc000202120)
-	/home/michael/kr/rsync/internal/receiver/uidlist.go:52 +0x1dd fp=0xc0000eba08 sp=0xc0000eb8c0 pc=0x51ffbd
-github.com/gokrazy/rsync/internal/receiver.(*Transfer).ReceiveFileList(0xc000202120)
-	/home/michael/kr/rsync/internal/receiver/flist.go:229 +0x378 fp=0xc0000ebb10 sp=0xc0000eba08 pc=0x51c5b8
-github.com/gokrazy/rsync/internal/receivermaincmd.clientRun({{0x5d9280, 0xc000078058}, {0x5d92a0, 0xc000078060}, {0x5d92a0, 0xc000078068}}, 0xc0000d0d90, {0x7ef53d47efc8, 0xc000206000}, {0x7ffc5866600e, ...}, ...)
-	/home/michael/kr/rsync/internal/receivermaincmd/receivermaincmd.go:341 +0x5cd fp=0xc0000ebc10 sp=0xc0000ebb10 pc=0x550c2d
-github.com/gokrazy/rsync/internal/receivermaincmd.socketClient({{0x5d9280, 0xc000078058}, {0x5d92a0, 0xc000078060}, {0x5d92a0, 0xc000078068}}, 0xc0000d0d90, {0x7ffc58665ff4?, 0x1?}, {0x7ffc5866600e, ...})
-	/home/michael/kr/rsync/internal/receivermaincmd/clientserver.go:44 +0x425 fp=0xc0000ebcd0 sp=0xc0000ebc10 pc=0x54c205
-github.com/gokrazy/rsync/internal/receivermaincmd.rsyncMain({{0x5d9280, 0xc000078058}, {0x5d92a0, 0xc000078060}, {0x5d92a0, 0xc000078068}}, 0xc0000d0d90, {0xc00007e440, 0x1, 0x2}, ...)
-	/home/michael/kr/rsync/internal/receivermaincmd/receivermaincmd.go:160 +0x5d7 fp=0xc0000ebdf0 sp=0xc0000ebcd0 pc=0x54f697
-github.com/gokrazy/rsync/internal/receivermaincmd.Main({0xc0000160a0, 0x5, 0x5}, {0x5d9280?, 0xc000078058?}, {0x5d92a0?, 0xc000078060?}, {0x5d92a0?, 0xc000078068?})
-	/home/michael/kr/rsync/internal/receivermaincmd/receivermaincmd.go:394 +0x272 fp=0xc0000ebee8 sp=0xc0000ebdf0 pc=0x5510d2
-main.main()
-	/home/michael/kr/rsync/cmd/gokr-rsync/rsync.go:12 +0x4e fp=0xc0000ebf50 sp=0xc0000ebee8 pc=0x5515ae
-runtime.main()
-	/home/michael/sdk/go1.23.0/src/runtime/proc.go:272 +0x28b fp=0xc0000ebfe0 sp=0xc0000ebf50 pc=0x438d4b
-runtime.goexit({})
-	/home/michael/sdk/go1.23.0/src/runtime/asm_amd64.s:1700 +0x1 fp=0xc0000ebfe8 sp=0xc0000ebfe0 pc=0x472e61
-
-goroutine 2 gp=0xc000006c40 m=nil [force gc (idle)]:
-runtime.gopark(0x0?, 0x0?, 0x0?, 0x0?, 0x0?)
-	/home/michael/sdk/go1.23.0/src/runtime/proc.go:424 +0xce fp=0xc000074fa8 sp=0xc000074f88 pc=0x46bc0e
-runtime.goparkunlock(...)
-	/home/michael/sdk/go1.23.0/src/runtime/proc.go:430
-runtime.forcegchelper()
-	/home/michael/sdk/go1.23.0/src/runtime/proc.go:337 +0xb3 fp=0xc000074fe0 sp=0xc000074fa8 pc=0x439093
-runtime.goexit({})
-	/home/michael/sdk/go1.23.0/src/runtime/asm_amd64.s:1700 +0x1 fp=0xc000074fe8 sp=0xc000074fe0 pc=0x472e61
-created by runtime.init.7 in goroutine 1
-	/home/michael/sdk/go1.23.0/src/runtime/proc.go:325 +0x1a
-</code></pre></div>
-<p>Phew! This output is pretty dense.</p>
-<p>We can use the <a href="https://github.com/maruel/panicparse">https://github.com/maruel/panicparse</a> program to present this
-stack trace in a more colorful and much shorter version:</p>
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-<a href="https://michael.stapelberg.ch/posts/2025-02-27-debug-hanging-go-programs/2025-02-08-panicparse.jpg"><img
-  srcset="https://michael.stapelberg.ch/posts/2025-02-27-debug-hanging-go-programs/2025-02-08-panicparse_hu_4c5f7b3d7df4ad22.jpg 2x,https://michael.stapelberg.ch/posts/2025-02-27-debug-hanging-go-programs/2025-02-08-panicparse_hu_ad1e8c2d9905e0.jpg 3x"
-  src="https://michael.stapelberg.ch/posts/2025-02-27-debug-hanging-go-programs/2025-02-08-panicparse_hu_a426e16585061786.jpg"
-  
-  width="600"
-  height="394"
-  style="
-
-border: 1px solid #000;
-
-"
-  
-  loading="lazy"></a>
-
-
-
-<p>The functions helpfully highlighted in red are where the problem lies: My rsync
-receiver implementation was incorrectly expecting the server to send a uid/gid
-list, despite the PreserveUid and PreserveGid options not being enabled. <a href="https://github.com/gokrazy/rsync/commit/6c89d4dda3be055f19684c0ed56d623da458194e">Commit
-<code>6c89d4d</code></a>
-fixes the issue.</p>
-<h2 id="attach-dlv">Tip 2: Attach the delve debugger to the process</h2>
-<p>If dumping the stack trace in the moment is not sufficient to diagnose the
-problem, you can go one step further and reach for an interactive debugger.</p>
-<p>The most well-known Linux debugger is probably GDB, but when working with Go, I
-recommend using <a href="https://github.com/go-delve/delve">the delve debugger</a> instead
-as it typically works better. Install delve if you haven’t already:</p>
-<pre tabindex="0"><code>% go install github.com/go-delve/delve/cmd/dlv@latest
-</code></pre><p>In this article, I am using delve v1.24.0.</p>
-<aside class="admonition note">
-  <div class="note-container">
-    <div class="note-icon" style="width: 20px; height: 20px">
-      <svg id="exclamation-icon" width="100%" height="100%" viewBox="0 0 24 24" version="1.1" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" xml:space="preserve" style="fill-rule:evenodd;clip-rule:evenodd;stroke-linejoin:round;stroke-miterlimit:1.41421;">
-    <path d="M0,0L24,0L24,24L0,24L0,0Z" style="fill:none;"/>
-    <g transform="matrix(1.2,0,0,1.2,-2.4,-2.4)">
-        <path d="M12,2C6.48,2 2,6.48 2,12C2,17.52 6.48,22 12,22C17.52,22 22,17.52 22,12C22,6.48 17.52,2 12,2ZM13,17L11,17L11,15L13,15L13,17ZM13,13L11,13L11,7L13,7L13,13Z" style="fill-rule:nonzero;"/>
-    </g>
-</svg>
-
-    </div>
-    <div class="admonition-content"><p><strong>Note:</strong> If you want to explore local variables, you should rebuild your
-program without optimizations and inlining (see the <a href="https://github.com/go-delve/delve/blob/master/Documentation/usage/dlv_exec.md"><code>dlv exec</code>
-docs</a>):</p>
-<pre tabindex="0"><code>% go install -gcflags=all=&#34;-N -l&#34; ./cmd/...
-</code></pre></div>
-  </div>
-</aside>
-
-<p>While you can run a new child process in a debugger (use <code>dlv exec</code>) without any
-special permissions, attaching existing processes in a debugger is <a href="https://www.kernel.org/doc/Documentation/security/Yama.txt">disabled by
-default in Linux</a>
-for security reasons. We can allow this feature (remember to turn it off later!)
-using:</p>
-<pre tabindex="0"><code>% sudo sysctl -w kernel.yama.ptrace_scope=0
-kernel.yama.ptrace_scope = 0
-</code></pre><p>…and then we can just <code>dlv attach</code> to the hanging <code>gokr-rsync</code> process:</p>
-<pre tabindex="0"><code>% dlv attach $(pidof gokr-rsync)
-Type &#39;help&#39; for list of commands.
-(dlv)
-</code></pre><p>Great. But if we just print a stack trace, we only see functions from the
-<code>runtime</code> package:</p>
-<pre tabindex="0"><code>(dlv) bt
-0  0x000000000047bb83 in runtime.futex
-   at /home/michael/sdk/go1.23.6/src/runtime/sys_linux_amd64.s:558
-1  0x00000000004374d0 in runtime.futexsleep
-   at /home/michael/sdk/go1.23.6/src/runtime/os_linux.go:69
-2  0x000000000040d89d in runtime.notesleep
-   at /home/michael/sdk/go1.23.6/src/runtime/lock_futex.go:170
-3  0x000000000044123e in runtime.mPark
-   at /home/michael/sdk/go1.23.6/src/runtime/proc.go:1866
-4  0x000000000044290d in runtime.stopm
-   at /home/michael/sdk/go1.23.6/src/runtime/proc.go:2886
-5  0x00000000004433d0 in runtime.findRunnable
-   at /home/michael/sdk/go1.23.6/src/runtime/proc.go:3623
-6  0x0000000000444e1d in runtime.schedule
-   at /home/michael/sdk/go1.23.6/src/runtime/proc.go:3996
-7  0x00000000004451cb in runtime.park_m
-   at /home/michael/sdk/go1.23.6/src/runtime/proc.go:4103
-8  0x0000000000477eee in runtime.mcall
-   at /home/michael/sdk/go1.23.6/src/runtime/asm_amd64.s:459
-</code></pre><p>The reason is that no goroutine is running (the program is waiting indefinitely
-to receive data from the server), so we see one of the OS threads waiting in the
-Go scheduler.</p>
-<p>We first need to switch to the goroutine we are interested in (<code>grs</code> prints all
-goroutines), and then the stack trace looks like what we expect:</p>
-<pre tabindex="0"><code>(dlv) gr 1
-Switched from 0 to 1 (thread 414327)
-(dlv) bt
- 0  0x0000000000474ebc in runtime.gopark
-    at /home/michael/sdk/go1.23.6/src/runtime/proc.go:425
- 1  0x000000000043819e in runtime.netpollblock
-    at /home/michael/sdk/go1.23.6/src/runtime/netpoll.go:575
- 2  0x000000000047435c in internal/poll.runtime_pollWait
-    at /home/michael/sdk/go1.23.6/src/runtime/netpoll.go:351
- 3  0x00000000004ed15a in internal/poll.(*pollDesc).wait
-    at /home/michael/sdk/go1.23.6/src/internal/poll/fd_poll_runtime.go:84
- 4  0x00000000004ed1f1 in internal/poll.(*pollDesc).waitRead
-    at /home/michael/sdk/go1.23.6/src/internal/poll/fd_poll_runtime.go:89
- 5  0x00000000004ee351 in internal/poll.(*FD).Read
-    at /home/michael/sdk/go1.23.6/src/internal/poll/fd_unix.go:165
- 6  0x0000000000569bb3 in net.(*netFD).Read
-    at /home/michael/sdk/go1.23.6/src/net/fd_posix.go:55
- 7  0x000000000057a025 in net.(*conn).Read
-    at /home/michael/sdk/go1.23.6/src/net/net.go:189
- 8  0x000000000058fcc5 in net.(*TCPConn).Read
-    at &lt;autogenerated&gt;:1
- 9  0x00000000004b72e8 in io.ReadAtLeast
-    at /home/michael/sdk/go1.23.6/src/io/io.go:335
-10  0x00000000004b74d3 in io.ReadFull
-    at /home/michael/sdk/go1.23.6/src/io/io.go:354
-11  0x0000000000598d5f in encoding/binary.Read
-    at /home/michael/sdk/go1.23.6/src/encoding/binary/binary.go:244
-12  0x00000000005a0b7a in github.com/gokrazy/rsync/internal/rsyncwire.(*MultiplexReader).ReadMsg
-    at /home/michael/kr/rsync/internal/rsyncwire/wire.go:50
-13  0x00000000005a0f17 in github.com/gokrazy/rsync/internal/rsyncwire.(*MultiplexReader).Read
-    at /home/michael/kr/rsync/internal/rsyncwire/wire.go:72
-14  0x0000000000528de8 in bufio.(*Reader).Read
-    at /home/michael/sdk/go1.23.6/src/bufio/bufio.go:241
-15  0x00000000004b72e8 in io.ReadAtLeast
-    at /home/michael/sdk/go1.23.6/src/io/io.go:335
-16  0x00000000004b74d3 in io.ReadFull
-    at /home/michael/sdk/go1.23.6/src/io/io.go:354
-17  0x00000000005a19ef in github.com/gokrazy/rsync/internal/rsyncwire.(*Conn).ReadInt32
-    at /home/michael/kr/rsync/internal/rsyncwire/wire.go:163
-18  0x00000000005b77d2 in github.com/gokrazy/rsync/internal/receiver.(*Transfer).recvIdMapping1
-    at /home/michael/kr/rsync/internal/receiver/uidlist.go:16
-19  0x00000000005b7ea8 in github.com/gokrazy/rsync/internal/receiver.(*Transfer).RecvIdList
-    at /home/michael/kr/rsync/internal/receiver/uidlist.go:52
-20  0x00000000005b18db in github.com/gokrazy/rsync/internal/receiver.(*Transfer).ReceiveFileList
-    at /home/michael/kr/rsync/internal/receiver/flist.go:229
-21  0x0000000000605390 in github.com/gokrazy/rsync/internal/receivermaincmd.clientRun
-    at /home/michael/kr/rsync/internal/receivermaincmd/receivermaincmd.go:341
-22  0x00000000005fe572 in github.com/gokrazy/rsync/internal/receivermaincmd.socketClient
-    at /home/michael/kr/rsync/internal/receivermaincmd/clientserver.go:44
-23  0x0000000000602f10 in github.com/gokrazy/rsync/internal/receivermaincmd.rsyncMain
-    at /home/michael/kr/rsync/internal/receivermaincmd/receivermaincmd.go:160
-24  0x0000000000605e7e in github.com/gokrazy/rsync/internal/receivermaincmd.Main
-    at /home/michael/kr/rsync/internal/receivermaincmd/receivermaincmd.go:394
-25  0x0000000000606653 in main.main
-    at /home/michael/kr/rsync/cmd/gokr-rsync/rsync.go:12
-26  0x000000000043fa47 in runtime.main
-    at /home/michael/sdk/go1.23.6/src/runtime/proc.go:272
-27  0x000000000047bd01 in runtime.goexit
-    at /home/michael/sdk/go1.23.6/src/runtime/asm_amd64.s:1700
-</code></pre><h2 id="save-core-dump">Tip 3: Save a core dump for later</h2>
-<p>If you don’t have time to poke around in the debugger now, you can save a core
-dump for later.</p>
-<aside class="admonition note">
-  <div class="note-container">
-    <div class="note-icon" style="width: 20px; height: 20px">
-      <svg id="exclamation-icon" width="100%" height="100%" viewBox="0 0 24 24" version="1.1" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" xml:space="preserve" style="fill-rule:evenodd;clip-rule:evenodd;stroke-linejoin:round;stroke-miterlimit:1.41421;">
-    <path d="M0,0L24,0L24,24L0,24L0,0Z" style="fill:none;"/>
-    <g transform="matrix(1.2,0,0,1.2,-2.4,-2.4)">
-        <path d="M12,2C6.48,2 2,6.48 2,12C2,17.52 6.48,22 12,22C17.52,22 22,17.52 22,12C22,6.48 17.52,2 12,2ZM13,17L11,17L11,15L13,15L13,17ZM13,13L11,13L11,7L13,7L13,13Z" style="fill-rule:nonzero;"/>
-    </g>
-</svg>
-
-    </div>
-    <div class="admonition-content"><strong>Tip:</strong> Check out my <a href="/posts/2024-10-22-debug-go-core-dumps-delve-export-bytes/">debugging Go core dumps with
-delve</a> blog post from
-2024 for more details! This section just explains how to collect core dumps.</div>
-  </div>
-</aside>
-
-<p>In addition to printing the stack trace on <code>SIGQUIT</code>, we can make the Go runtime
-crash the program, which in turn makes the Linux kernel write a core dump, by
-running our program with the environment variable
-<a href="https://pkg.go.dev/runtime"><code>GOTRACEBACK=crash</code></a>.</p>
-<p>Modern Linux systems typically include <a href="https://manpages.debian.org/systemd-coredump.8"><code>systemd-coredump(8)</code></a>
- (but you might need to explicitly install it, for example on
-Ubuntu) to collect core dumps (and remove old ones). You can use <a href="https://manpages.debian.org/coredumpctl.1"><code>coredumpctl(1)</code></a>
- to list and work with them. On macOS,
-<a href="https://developer.apple.com/forums/thread/694233#695943022">collecting cores is more
-involved</a>. I don’t
-know about Windows.</p>
-<p>In case your Linux system does not use <code>systemd-coredump</code>, you can use <code>ulimit -c unlimited</code> and set the kernel’s <code>kernel.core_pattern</code> sysctl setting. You can
-find more details and options in the <a href="https://go.dev/wiki/CoreDumpDebugging">CoreDumpDebugging page of the Go
-wiki</a>. For this article, we will stick to
-<code>coredumpctl</code>:</p>
-<pre tabindex="0"><code>% GOTRACEBACK=crash gokr-rsync -rtO --delete rsync://rsync.paas.rpki.ripe.net/repo/ /tmp/rpki-repo
-[…]
-^\SIGQUIT: quit
-[…]
-zsh: IOT instruction (core dumped)  GOTRACEBACK=crash gokr-rsync -rtO […]
-</code></pre><p>The last line is what we want to see: it should say “core dumped”.</p>
-<p>This core should now show up in <a href="https://manpages.debian.org/coredumpctl.1"><code>coredumpctl(1)</code></a>
-:</p>
-<pre tabindex="0"><code>% coredumpctl info
-           PID: 414607 (gokr-rsync)
-           UID: 1000 (michael)
-           GID: 1000 (michael)
-        Signal: 6 (ABRT)
-     Timestamp: Sat 2025-02-08 10:18:27 CET (12s ago)
-  Command Line: gokr-rsync -rtO --delete rsync://rsync.paas.rpki.ripe.net/repo/ /tmp/rpki-repo
-    Executable: /bin/gokr-rsync
- Control Group: /user.slice/user-1000.slice/session-1.scope
-          Unit: session-1.scope
-         Slice: user-1000.slice
-       Session: 1
-     Owner UID: 1000 (michael)
-       Boot ID: 6158dd3b52af4b8384c103a8a336fc02
-    Machine ID: ecb5a44f1a5846ad871566e113bf8937
-      Hostname: midna
-       Storage: /var/lib/systemd/coredump/core.gokr-rsync.1000.6158dd3b52af4b8384c103a8a336fc02.414607.1739006307000000.zst (present)
-  Size on Disk: 158.3K
-       Message: Process 414607 (gokr-rsync) of user 1000 dumped core.
-                
-    Module [dso] without build-id.
-    Module [dso]
-    Stack trace of thread 1604447:
-    #0  0x0000000000475a41 runtime.raise.abi0 (/bin/gokr-rsync + 0x75a41)
-    #1  0x0000000000451d85 runtime.dieFromSignal (/bin/gokr-rsync + 0x51d85)
-    #2  0x00000000004522e6 runtime.sigfwdgo (/bin/gokr-rsync + 0x522e6)
-    #3  0x0000000000450c45 runtime.sigtrampgo (/bin/gokr-rsync + 0x50c45)
-    #4  0x0000000000475d26 runtime.sigtramp.abi0 (/bin/gokr-rsync + 0x75d26)
-    #5  0x0000000000475e20 n/a (/bin/gokr-rsync + 0x75e20)
-    ELF object binary architecture: AMD x86-64
-</code></pre><p>If you see only hexadecimal addresses followed by <code>n/a (n/a + 0x0)</code>, that means
-<code>systemd-coredump</code> could not symbolize (= resolve addresses to function names)
-your core dump. Here are a few possible reasons for missing symbolization:</p>
-<ul>
-<li>Linux 6.12 and 6.13 <a href="https://sourceware.org/bugzilla/show_bug.cgi?id=32713">produced core dumps that elfutils cannot
-symbolize</a>. <code>systemd-coredump</code>
-uses elfutils for symbolization, so avoid 6.12/6.13 in favor of using 6.14 or
-newer.</li>
-<li>With systemd v234-v256, <code>systemd-coredump</code> did not have permission to look
-into programs living in the <code>/home</code> directory (fixed with <a href="https://github.com/systemd/systemd/commit/4ac1755be2d6c141fae7e57c42936e507c5b54e3">commit
-<code>4ac1755</code></a>
-in systemd v257+).
-<ul>
-<li>Similarly, <code>systemd-coredump</code> runs with
-<a href="http://manpages.debian.org/systemd.exec"><code>PrivateTmp=yes</code></a>, meaning it
-won’t be able to access programs you place in <code>/tmp</code>.</li>
-</ul>
-</li>
-<li>Go builds with debug symbols by default, but maybe you are explicitly
-stripping debug symbols in your build, by building with <code>-ldflags=-w</code>?</li>
-</ul>
-<p>We can now use <a href="https://manpages.debian.org/coredumpctl.1"><code>coredumpctl(1)</code></a>
- to launch delve for
-this program + core dump:</p>
-<pre tabindex="0"><code>% coredumpctl debug --debugger=dlv --debugger-arguments=core
-[…]
-Type &#39;help&#39; for list of commands.
-(dlv) gr 1
-Switched from 0 to 1 (thread 414607)
-(dlv) bt
-[…]
-16  0x00000000004b74d3 in io.ReadFull
-    at /home/michael/sdk/go1.23.6/src/io/io.go:354
-17  0x00000000005a19ef in github.com/gokrazy/rsync/internal/rsyncwire.(*Conn).ReadInt32
-    at /home/michael/kr/rsync/internal/rsyncwire/wire.go:163
-18  0x00000000005b77d2 in github.com/gokrazy/rsync/internal/receiver.(*Transfer).recvIdMapping1
-    at /home/michael/kr/rsync/internal/receiver/uidlist.go:16
-19  0x00000000005b7ea8 in github.com/gokrazy/rsync/internal/receiver.(*Transfer).RecvIdList
-    at /home/michael/kr/rsync/internal/receiver/uidlist.go:52
-20  0x00000000005b18db in github.com/gokrazy/rsync/internal/receiver.(*Transfer).ReceiveFileList
-    at /home/michael/kr/rsync/internal/receiver/flist.go:229
-21  0x0000000000605390 in github.com/gokrazy/rsync/internal/receivermaincmd.clientRun
-    at /home/michael/kr/rsync/internal/receivermaincmd/receivermaincmd.go:341
-22  0x00000000005fe572 in github.com/gokrazy/rsync/internal/receivermaincmd.socketClient
-    at /home/michael/kr/rsync/internal/receivermaincmd/clientserver.go:44
-23  0x0000000000602f10 in github.com/gokrazy/rsync/internal/receivermaincmd.rsyncMain
-    at /home/michael/kr/rsync/internal/receivermaincmd/receivermaincmd.go:160
-24  0x0000000000605e7e in github.com/gokrazy/rsync/internal/receivermaincmd.Main
-    at /home/michael/kr/rsync/internal/receivermaincmd/receivermaincmd.go:394
-25  0x0000000000606653 in main.main
-    at /home/michael/kr/rsync/cmd/gokr-rsync/rsync.go:12
-26  0x000000000043fa47 in runtime.main
-    at /home/michael/sdk/go1.23.6/src/runtime/proc.go:272
-27  0x000000000047bd01 in runtime.goexit
-    at /home/michael/sdk/go1.23.6/src/runtime/asm_amd64.s:1700
-</code></pre><h2 id="conclusion">Conclusion</h2>
-<p>In my experience, in the medium to long term, it always pays off to set up your
-environment such that you can debug your programs conveniently. I strongly
-encourage every programmer (and even users!) to invest time into your
-development and debugging setup.</p>
-<p>Luckily, Go comes with stack printing functionality by default (just press
-<code>Ctrl+\</code>) and we can easily get a core dump out of our Go programs by running
-them with <code>GOTRACEBACK=crash</code> — provided the system is set up to collect core
-dumps.</p>
-<p>Together with the delve debugger, this gives us all we need to effectively and
-efficiently diagnose problems in Go programs.</p>
 ]]></content>
   </entry>
 </feed>

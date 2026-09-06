@@ -241,6 +241,31 @@
   <br>
 
     
+  <h2>2011 › August</h2>
+  <ul class="ArticleList">
+    
+    <li>
+      <div>
+	<a href="https://michael.stapelberg.ch/posts/2011-08-27-understanding-and-optimizing-802-11-n/"><h3>Understanding and Optimizing 802.11n</h3></a>
+	
+	<div class="tags"></div>
+	
+      </div>
+      <div class="summary">
+	
+	
+	
+	
+	<p>
+	   Lesetipp: Understanding and Optimizing 802.11n von Buffalo Technology. 
+	  <span class="readmore"><a href="https://michael.stapelberg.ch/posts/2011-08-27-understanding-and-optimizing-802-11-n/">Read more →</a></span>
+	</p>
+      </div>
+    </li>
+    
+  </ul>
+
+  
   <h2>2011 › July</h2>
   <ul class="ArticleList">
     
@@ -854,25 +879,6 @@ Hello…</h3></a>
 	<p>
 	   Nachdem Rakudo Star am Donnerstag herausgekommen ist, habe ich hier mal schnell ein paar Zeilen zusammengehackt, um ein Dokument aus CouchDB zu holen. LWP::Simple und JSON::Tiny kommen bei Rakudo direkt mit: #!/usr/bin/env perl6 use v6; use JSON::Tiny; use LWP::Simple; my $dburl = 'http://localhost:5984/foo'; my $json = LWP::Simple.new.get("$dburl/b616376f0add14a2feda9ad46b0025f3"); my $doc = from-json($json); say $doc.perl; Das Programm sollte relativ klar sein, mit LWP::Simple kommuniziert man mit CouchDB, das Ergebnis decoded man mit from-json und das Analogon zu Data::Dumper ist die .perl-Method auf beliebige Datenstrukturen. 
 	  <span class="readmore"><a href="https://michael.stapelberg.ch/posts/2010-07-31-nachdem-rakudo-star-am-donner/">Read more →</a></span>
-	</p>
-      </div>
-    </li>
-    
-    <li>
-      <div>
-	<a href="https://michael.stapelberg.ch/posts/2010-07-31-in-c-gibt-es-closures-zwar/"><h3> In C&#43;&#43; gibt es Closures! Zwar…</h3></a>
-	
-	<div class="tags"></div>
-	
-      </div>
-      <div class="summary">
-	
-	
-	
-	
-	<p>
-	   In C++ gibt es Closures! Zwar erst mit C++0x (wofür man g++ 4.5 braucht), aber immerhin. Damit wird das Erstellen asynchroner APIs endlich annehmbar (in diesem Fall der CouchDB-Teil einer Qt-Anwendung, wegen Qt muss ich überhaupt erst C++ nutzen). Zum Vergleich mal die API vorher: 
-	  <span class="readmore"><a href="https://michael.stapelberg.ch/posts/2010-07-31-in-c-gibt-es-closures-zwar/">Read more →</a></span>
 	</p>
       </div>
     </li>

@@ -7062,10 +7062,22 @@ their encrypted form.
 </li>
 <li><a href="https://github.com/Mic92/sops-nix">sops-nix</a> provides a way to integrate sops
 with Nix/NixOS</li>
-<li>Using sops with <a href="https://manpages.debian.org/age.1"><code>age(1)</code></a>
+<li><del>Using sops with <a href="https://manpages.debian.org/age.1"><code>age(1)</code></a>
  allows us to use our
 existing SSH private key (humans) or SSH host private key (machines) instead
-of managing a separate set of key files.</li>
+of managing a separate set of key files.</del>
+<ul>
+<li><strong>Update (December 2026):</strong> Per <a href="https://github.com/Mic92/ssh-to-age/commit/983891e2f93209f51091d19ac9a512b2890269da"><code>ssh-to-age</code> commit
+<code>983891e</code></a>,
+an age key that was derived from an SSH key is to be treated as equivalent,
+meaning the original advice effectively created another copy of the SSH key,
+but with the passphrase stripped! 😮</li>
+<li>Thanks to Ivan Krasilnikov for notifying me about this!</li>
+<li>I still recommend using age, but create a separate key for it. You should
+probably use <a href="https://age-encryption.org/pq-warning">age v1.3.0+ with post-quantum cryptography
+keys</a>.</li>
+</ul>
+</li>
 </ul>
 <p>You might wonder why I chose sops-nix over
 <a href="https://github.com/ryantm/agenix">agenix</a>, the other contender? The
@@ -7078,27 +7090,19 @@ agenix</a>.</p>
 the Nix tool and enabled Nix
 Flakes</a>. Follow
 the link for instructions also for other systems like Debian or Fedora.</p>
-<h3 id="step-2-obtain-an-age-identity-from-your-personal-ssh-key">Step 2. Obtain an age identity from your personal SSH key</h3>
-<p>I don’t want to manage an extra key file, so I’ll use <code>ssh-to-age</code> to derive a
-key from my SSH private key file, which I already take good care of to back up:</p>
-<pre tabindex="0"><code>midna % mkdir -p $HOME/.config/sops/age/
-midna % read -s SSH_TO_AGE_PASSPHRASE; export SSH_TO_AGE_PASSPHRASE
-midna % nix run nixpkgs#ssh-to-age -- \
-  -private-key \
-  -i $HOME/.ssh/id_ed25519 \
-  -o $HOME/.config/sops/age/keys.txt
-</code></pre><p>(The <code>SSH_TO_AGE_PASSPHRASE</code> option is documented in the <a href="https://github.com/Mic92/ssh-to-age/blob/main/README.md#usage">ssh-to-age
-README</a>.)</p>
-<p>To display the age recipient (public key) of this age identity (private key), I
-used:</p>
+<h3 id="step-2-create-an-age-identity">Step 2. Create an age identity</h3>
+<p>Create a <a href="https://age-encryption.org/pq-warning">post-quantum cryptography</a> age
+identity:</p>
 <pre tabindex="0"><code>midna % nix shell nixpkgs#age
-midna 2 % age-keygen -y $HOME/.config/sops/age/keys.txt
-age10e9tt2qwq90y5hvl35dau0sm5cm4qvegtw2a70v7sz5fy99de42s9d5nkf
+midna 2 % mkdir -p ~/.config/sops/age/
+midna 2 % age-keygen -pq -o ~/.config/sops/age/keys.txt
+Public key: age1pq1rtfhtl4q8k9m22yt99z6ywpfsjrsyr894fp65uy4d98awtrugjakwaa80yxlf0knqe32euf4naaqj5fhz7rvzdvkuewl7zd3mju8h4qjvq4hk2s34wh454xgn79jxzahf8m0sy83yq3c995tauajy7yytuqas6dyw9u9z7sjcc5sr7jc2xjzgcelwwwr70zw00gr0pdmstkfnqljjekrdwty89jz0jt53nq2et5j6a6u08ypwra8xn9ctwlhxukrrgap3zcmp7qjs6n89gvexyllxuztel9zuvueq2zsjth6tvcusqdpydasynvtz0ymvrwnwf4pzyswcgp0uy9nt82nq9yfvmr383yygjqn6gnnz26sw9dzwdk5c88q5vau4xm8zklxfk5mfp9dglr6qzapmvvpurum05njgu7f6c9r9csejrt3vrvzfw9gg8mc64v22w64xcasuktj0lkvtpfl69ur0wypup3re3dptteesaw5s6rlc89um9exmcuy4m37jdhurql2jwefa9fhay35zw0tkckdqdv2zurpg9wtpae8vxaps2r4vv9g87kwheztyl3pz825zfn4cksvvqv3hw72hqr3hd98cnx2tfm3x7eyfdaerknn83fhks29qdacxsp374jqdja45e03xxnq6yny6dm7t43536er8u7afp0esqqjmfn0nnchsuy34sp8ycgvp2h04xynn06zcja5rceuydf3j3gcr6uwxv9r7l6248lks22xzz7e44cq2fg93gyf0ks74fh6t3yghv2jpm5jhat4nts7tqjz64zp7ct9z8uq8f8eweu0dtjm09a00m9n455ftxpmhtmzt0jgyv9vyxp34u3yfq7nt0emj3cr2ww9ntqmrxgsrnyn0yrh29xdpj9sn5gt9r4tq9t44chfw8t976gstvzlz0rxjadu2s4d8v8q6akptkx2kc36s9geh0e3ygkuv6ncdcdq4ffr6hk595t0pgmm23krgj7vl4znd57qgj0anf9fckqqhrp93h69pencnk40qmpmrw70xmq9ven3r94f3y3hq7k2l2elxz3rdf2zdk8sd2v4xegz8q7axca64pq2d85kg2xf4fe53dszn6mgdmdj3xpztueek8yg2j9fnwujh8xtk8a4qulap9whs42td35gsvjm26pgy20x2j0hhysznpy3vdugnp5zqh75ycvhgzheqkgpjnzfsgwmjr5fpxpl2slncxy4e6yhgmajf84s507jump6yvrst7e9ft7r3096trdhczlqjayffdxghv29h5qtvkdc2kh30jak6pv3ldnxxxtewt8aj8p35jycu3qvkl22023yfj2tmydjmue6lhf5r0dmd8lwrjtdavh2gwwg74txr7upf06y020upy9x0xqm6fnkg5lnj37ppru0ygt6leftj4efvvuhg8mmzt0557l57sjgczfrf7x525mhcvtdtdy8666jg7cz8jqpfd5kwcnqfjqrkcm5m3euf54gdtwl4n3akqtk9qpl3t62xnresu2jghmc624fm6fh40vg2ghskjat5zlf3xerxnr3nluj7qtsjnsq8jqpjen0tvdqltzp23l48n4854240ywzw46vppmknnxn4skvcs7suzv7lvjxpt6xjds6w0svsjl7g9hsa4cvefe8466jkg9axyedgzefcydrkfrpfd352peey2qsqq3ykuz5msv8ya0fffhyjf97550gg495k4wxxsar582cfgzjcxv33pddye9pdt9e8tk6s6u9wy08fuvt66dtjjtnt757whyutxlvm3avkqxtpdjjs2hazlvrhzfszg6qwjee47ld3gnzyeak8hza0c7t4uz6z575wukxy08kkwk008lqnj62ln4qw78ttue80s7jnfdm67jhnkhvh5z9vqsdtam9jc0qgyacvvqt
 </code></pre><h3 id="step-3-obtain-an-age-recipient-for-the-remote-machine">Step 3. Obtain an age recipient for the remote machine</h3>
-<p>Similarly, I will derive an age recipient from the SSH host key of the remote
-system:</p>
-<pre tabindex="0"><code>batchn % cat /etc/ssh/ssh_host_ed25519_key.pub | nix run nixpkgs#ssh-to-age
-age1wnwfnrqhewjh39pmtyc8zhqw606znskt4h5p9s3pve4apd67gapqj6tr0k
+<p>Similarly, create another identity, this time on the remote system:</p>
+<pre tabindex="0"><code>batchn # nix shell nixpkgs#age
+batchn # mkdir -p /var/lib/sops-nix
+batchn # age-keygen -pq -o /var/lib/sops-nix/key.txt
+Public key: age1pq162crz52854xsy45udz88l2nc0guyfx432kwgvz2epgnzxuqsuhshf6svr9x0c4j6lvdvresch9xpkfnx4f2pddpxv22ekckv3rkq7w45ta5yj5zqr9a8t3eymsjk4xn9gkyvkc6fgjlhxgcwavgcgm8xha4fdv52k5ll8fv4vcskpdgpw93m90s4ty5qcf9zvztzcrkgeuzmxaryxwm8e76xwsqg8w7hygtldyqmasdffgapg269t7afxkhxnn4sktxfp4nw2jg6466ykhy5eg23my39jkwyvhf2quxmkjuzju9mhgamjej7dxvez5rr8f0fhynzavmmsqsz5r46v8c2g8xeq7ynf3hmkw3pmpz4tz8p4x4qk95yaxjwscux3szstdkjd07qtnwvkd45sj9uda3ynyuc5hdc2hlr0rxjx964ha6rge48ye3lyvaq6dkgl4tfysgs2rwyee43cxfktgxnkqu6dw92fkqmvznc2shmejektmr2q7vvq34tt6mgx26jj5k7yq3mtccys729f4dvvmwzgudxu5gyfvsj3k7vvsfl3zzafsjh35trvjy2ukzgsuucss26aypcjzyg8rcjcegtsc5sqdfkck9tyxxrggceanl25d203ww9rsek9xsfrdj4ljdqt3gkztdma9exepkvf9eks8cuxvclkwe8qetrrpn6tengdr5rqudzegc66g2m4ys8nw4fv2yu3zphh87c6556gjfd3lsz2236dz52gmmen89lk4pyum22qy94scud5t2m43s5fx39j2jmhjz5zgvg8pyvq6nehzmg9mj6f4dz0dy9j56vyftnp25lc3ethfuqx3en9ffeyd4sraslqlz2530hqq73xydcenygjv2wg9amsx49q5zfyurqzye892gwucvche2x093tcyfw5uuwsern3j6hjm0s0e88jp9eu2923cf7dv5z2yasvly39wmskk4kg32fsqmsvtx9pkjxgz4mzfjykeejnqv4la5q0f5rrwltge0zvjdp2t9rwhmf26uv3jvdk6p0ueckyt4p2g5zqz0cz0256wc0cac9lyqcdjgydu80jdzm49ruzgyzdvqe4z023mnskfqxxfh7vcckp24qp3fz3035syscmywzryfncjfxh2qrkne73wplmw4t59edmzvqu9tqz6yp8f7fgv35z62pepj2fdvy33alcty9z5crl4prg8gyux7k04ky3fprkw47tf674mjz6548nlcmfy2wz5mvr4unh9ts49v28tfypq2hucm76wjqgw5guuqgz0re5fra3qfhv6en9ryjtfk8em0n5r0vd28w5ec8hhms8vkjxkwgtwk675hcyuq6zdgjfz5uxwgwyqd6wklp4xtwmajz02824kltcxmmk5gf62ztxj6fnpj6f45y08r3v4u2cstm8ag6rz5fxg48zwv5wnqs86y5paepts89wxpuxdhu43e3ygyj6r5j5t7m50cdwzr44pzd0jqshpgxyt4r48dzsa2tgz4efjgfrkgru69uge3ndyupccsj9ket8gtzrawmc46rhgw86p5altys8uu43g0gv0ltgjuu5c5tmw2rns35hp34cux4x7pmtxlvna3aaz9388skevmzczetawa6hp3qzt32vhxpk96mqcww5whtxcsfstccftggdfre8fd0yxscqdqkphm9r09c4798x854k5svg4zc66uxxxkggnhsczseghp7ypv98yfxpc4nrec4q6eq0q6vu7tqmy458rz247c3y7sdumx6c9gsdd69tmxrd5unkwkxwsx9r343fukp6e665hz5gxvuykxzxf80kvlwvtrqvas65vv284fgr0jpg9z9uu0ved6v0c9kwqkadswj9c34z8qhet7fw8zzqf7c7wykac2gxgjvaw2pwdvzgmxxndxsfgvfh6fl
 </code></pre><h3 id="step-4-configure-sops-for-your-git-repository">Step 4. Configure sops for your git repository</h3>
 <p>In my git repository (nix-configs), I have one subdirectory per NixOS system,
 i.e. <a href="https://manpages.debian.org/tree.1"><code>tree(1)</code></a>
@@ -7123,8 +7127,8 @@ i.e. <a href="https://manpages.debian.org/tree.1"><code>tree(1)</code></a>
 </code></pre><p>In the root of the git repository (next to the <code>batchn</code> directory), I create
 <code>.sops.yaml</code> like so:</p>
 <div class="highlight"><pre tabindex="0" style="background-color:#f0f0f0;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-yaml" data-lang="yaml"><span style="display:flex;"><span><span style="color:#062873;font-weight:bold">keys</span>:<span style="color:#bbb">
-</span></span></span><span style="display:flex;"><span><span style="color:#bbb">  </span>- <span style="color:#007020">&amp;admin_michael</span><span style="color:#bbb"> </span>age10e9tt2qwq90y5hvl35dau0sm5cm4qvegtw2a70v7sz5fy99de42s9d5nkf<span style="color:#bbb">
-</span></span></span><span style="display:flex;"><span><span style="color:#bbb">  </span>- <span style="color:#007020">&amp;server_batchn</span><span style="color:#bbb"> </span>age1wnwfnrqhewjh39pmtyc8zhqw606znskt4h5p9s3pve4apd67gapqj6tr0k<span style="color:#bbb">
+</span></span></span><span style="display:flex;"><span><span style="color:#bbb">  </span>- <span style="color:#007020">&amp;admin_michael</span><span style="color:#bbb"> </span>age1pq1rtfhtl4q8k9m22yt99z6ywpfsjrsyr894fp65uy4d98awtrugjakwaa80yxlf0knqe32euf4naaqj5fhz7rvzdvkuewl7zd3mju8h4qjvq4hk2s34wh454xgn79jxzahf8m0sy83yq3c995tauajy7yytuqas6dyw9u9z7sjcc5sr7jc2xjzgcelwwwr70zw00gr0pdmstkfnqljjekrdwty89jz0jt53nq2et5j6a6u08ypwra8xn9ctwlhxukrrgap3zcmp7qjs6n89gvexyllxuztel9zuvueq2zsjth6tvcusqdpydasynvtz0ymvrwnwf4pzyswcgp0uy9nt82nq9yfvmr383yygjqn6gnnz26sw9dzwdk5c88q5vau4xm8zklxfk5mfp9dglr6qzapmvvpurum05njgu7f6c9r9csejrt3vrvzfw9gg8mc64v22w64xcasuktj0lkvtpfl69ur0wypup3re3dptteesaw5s6rlc89um9exmcuy4m37jdhurql2jwefa9fhay35zw0tkckdqdv2zurpg9wtpae8vxaps2r4vv9g87kwheztyl3pz825zfn4cksvvqv3hw72hqr3hd98cnx2tfm3x7eyfdaerknn83fhks29qdacxsp374jqdja45e03xxnq6yny6dm7t43536er8u7afp0esqqjmfn0nnchsuy34sp8ycgvp2h04xynn06zcja5rceuydf3j3gcr6uwxv9r7l6248lks22xzz7e44cq2fg93gyf0ks74fh6t3yghv2jpm5jhat4nts7tqjz64zp7ct9z8uq8f8eweu0dtjm09a00m9n455ftxpmhtmzt0jgyv9vyxp34u3yfq7nt0emj3cr2ww9ntqmrxgsrnyn0yrh29xdpj9sn5gt9r4tq9t44chfw8t976gstvzlz0rxjadu2s4d8v8q6akptkx2kc36s9geh0e3ygkuv6ncdcdq4ffr6hk595t0pgmm23krgj7vl4znd57qgj0anf9fckqqhrp93h69pencnk40qmpmrw70xmq9ven3r94f3y3hq7k2l2elxz3rdf2zdk8sd2v4xegz8q7axca64pq2d85kg2xf4fe53dszn6mgdmdj3xpztueek8yg2j9fnwujh8xtk8a4qulap9whs42td35gsvjm26pgy20x2j0hhysznpy3vdugnp5zqh75ycvhgzheqkgpjnzfsgwmjr5fpxpl2slncxy4e6yhgmajf84s507jump6yvrst7e9ft7r3096trdhczlqjayffdxghv29h5qtvkdc2kh30jak6pv3ldnxxxtewt8aj8p35jycu3qvkl22023yfj2tmydjmue6lhf5r0dmd8lwrjtdavh2gwwg74txr7upf06y020upy9x0xqm6fnkg5lnj37ppru0ygt6leftj4efvvuhg8mmzt0557l57sjgczfrf7x525mhcvtdtdy8666jg7cz8jqpfd5kwcnqfjqrkcm5m3euf54gdtwl4n3akqtk9qpl3t62xnresu2jghmc624fm6fh40vg2ghskjat5zlf3xerxnr3nluj7qtsjnsq8jqpjen0tvdqltzp23l48n4854240ywzw46vppmknnxn4skvcs7suzv7lvjxpt6xjds6w0svsjl7g9hsa4cvefe8466jkg9axyedgzefcydrkfrpfd352peey2qsqq3ykuz5msv8ya0fffhyjf97550gg495k4wxxsar582cfgzjcxv33pddye9pdt9e8tk6s6u9wy08fuvt66dtjjtnt757whyutxlvm3avkqxtpdjjs2hazlvrhzfszg6qwjee47ld3gnzyeak8hza0c7t4uz6z575wukxy08kkwk008lqnj62ln4qw78ttue80s7jnfdm67jhnkhvh5z9vqsdtam9jc0qgyacvvqt<span style="color:#bbb">
+</span></span></span><span style="display:flex;"><span><span style="color:#bbb">  </span>- <span style="color:#007020">&amp;server_batchn</span><span style="color:#bbb"> </span>age1pq162crz52854xsy45udz88l2nc0guyfx432kwgvz2epgnzxuqsuhshf6svr9x0c4j6lvdvresch9xpkfnx4f2pddpxv22ekckv3rkq7w45ta5yj5zqr9a8t3eymsjk4xn9gkyvkc6fgjlhxgcwavgcgm8xha4fdv52k5ll8fv4vcskpdgpw93m90s4ty5qcf9zvztzcrkgeuzmxaryxwm8e76xwsqg8w7hygtldyqmasdffgapg269t7afxkhxnn4sktxfp4nw2jg6466ykhy5eg23my39jkwyvhf2quxmkjuzju9mhgamjej7dxvez5rr8f0fhynzavmmsqsz5r46v8c2g8xeq7ynf3hmkw3pmpz4tz8p4x4qk95yaxjwscux3szstdkjd07qtnwvkd45sj9uda3ynyuc5hdc2hlr0rxjx964ha6rge48ye3lyvaq6dkgl4tfysgs2rwyee43cxfktgxnkqu6dw92fkqmvznc2shmejektmr2q7vvq34tt6mgx26jj5k7yq3mtccys729f4dvvmwzgudxu5gyfvsj3k7vvsfl3zzafsjh35trvjy2ukzgsuucss26aypcjzyg8rcjcegtsc5sqdfkck9tyxxrggceanl25d203ww9rsek9xsfrdj4ljdqt3gkztdma9exepkvf9eks8cuxvclkwe8qetrrpn6tengdr5rqudzegc66g2m4ys8nw4fv2yu3zphh87c6556gjfd3lsz2236dz52gmmen89lk4pyum22qy94scud5t2m43s5fx39j2jmhjz5zgvg8pyvq6nehzmg9mj6f4dz0dy9j56vyftnp25lc3ethfuqx3en9ffeyd4sraslqlz2530hqq73xydcenygjv2wg9amsx49q5zfyurqzye892gwucvche2x093tcyfw5uuwsern3j6hjm0s0e88jp9eu2923cf7dv5z2yasvly39wmskk4kg32fsqmsvtx9pkjxgz4mzfjykeejnqv4la5q0f5rrwltge0zvjdp2t9rwhmf26uv3jvdk6p0ueckyt4p2g5zqz0cz0256wc0cac9lyqcdjgydu80jdzm49ruzgyzdvqe4z023mnskfqxxfh7vcckp24qp3fz3035syscmywzryfncjfxh2qrkne73wplmw4t59edmzvqu9tqz6yp8f7fgv35z62pepj2fdvy33alcty9z5crl4prg8gyux7k04ky3fprkw47tf674mjz6548nlcmfy2wz5mvr4unh9ts49v28tfypq2hucm76wjqgw5guuqgz0re5fra3qfhv6en9ryjtfk8em0n5r0vd28w5ec8hhms8vkjxkwgtwk675hcyuq6zdgjfz5uxwgwyqd6wklp4xtwmajz02824kltcxmmk5gf62ztxj6fnpj6f45y08r3v4u2cstm8ag6rz5fxg48zwv5wnqs86y5paepts89wxpuxdhu43e3ygyj6r5j5t7m50cdwzr44pzd0jqshpgxyt4r48dzsa2tgz4efjgfrkgru69uge3ndyupccsj9ket8gtzrawmc46rhgw86p5altys8uu43g0gv0ltgjuu5c5tmw2rns35hp34cux4x7pmtxlvna3aaz9388skevmzczetawa6hp3qzt32vhxpk96mqcww5whtxcsfstccftggdfre8fd0yxscqdqkphm9r09c4798x854k5svg4zc66uxxxkggnhsczseghp7ypv98yfxpc4nrec4q6eq0q6vu7tqmy458rz247c3y7sdumx6c9gsdd69tmxrd5unkwkxwsx9r343fukp6e665hz5gxvuykxzxf80kvlwvtrqvas65vv284fgr0jpg9z9uu0ved6v0c9kwqkadswj9c34z8qhet7fw8zzqf7c7wykac2gxgjvaw2pwdvzgmxxndxsfgvfh6fl<span style="color:#bbb">
 </span></span></span><span style="display:flex;"><span><span style="color:#60a0b0;font-style:italic"># …more server keys go here…</span><span style="color:#bbb">
 </span></span></span><span style="display:flex;"><span><span style="color:#062873;font-weight:bold">creation_rules</span>:<span style="color:#bbb">
 </span></span></span><span style="display:flex;"><span><span style="color:#bbb">  </span>- <span style="color:#062873;font-weight:bold">path_regex</span>:<span style="color:#bbb"> </span>batchn/secrets/[^/]+\.(yaml|json|env|ini)$<span style="color:#bbb">
@@ -7211,10 +7215,11 @@ important as what the lines say:</p>
 </span></span><span style="display:flex;"><span>       formatter.${system} = pkgs.nixfmt-tree;
 </span></span><span style="display:flex;"><span>     };
 </span></span><span style="display:flex;"><span> }
-</span></span></code></pre></div><p>Then, in <code>configuration.nix</code>, we tell <code>sops-nix</code> to use the SSH host key as
+</span></span></code></pre></div><p>Then, in <code>configuration.nix</code>, we tell <code>sops-nix</code> to use the created age
 identity, where sops will find our secrets and which secrets <code>sops-nix</code> should
 realize on the remote system:</p>
-<div class="highlight"><pre tabindex="0" style="background-color:#f0f0f0;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-nix" data-lang="nix"><span style="display:flex;"><span>  sops<span style="color:#666">.</span>age<span style="color:#666">.</span>sshKeyPaths <span style="color:#666">=</span> [ <span style="color:#4070a0">&#34;/etc/ssh/ssh_host_ed25519_key&#34;</span> ];
+<div class="highlight"><pre tabindex="0" style="background-color:#f0f0f0;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-nix" data-lang="nix"><span style="display:flex;"><span>  sops<span style="color:#666">.</span>age<span style="color:#666">.</span>keyFile <span style="color:#666">=</span> <span style="color:#4070a0">&#34;/var/lib/sops-nix/key.txt&#34;</span>;
+</span></span><span style="display:flex;"><span>  sops<span style="color:#666">.</span>age<span style="color:#666">.</span>sshKeyPaths <span style="color:#666">=</span> [ ];
 </span></span><span style="display:flex;"><span>  sops<span style="color:#666">.</span>defaultSopsFile <span style="color:#666">=</span> <span style="color:#235388">./secrets/example.yaml</span>;
 </span></span><span style="display:flex;"><span>  sops<span style="color:#666">.</span>secrets<span style="color:#666">.</span><span style="color:#4070a0">&#34;api-key&#34;</span> <span style="color:#666">=</span> { };
 </span></span></code></pre></div><p>After deploying, we can access the secret on the running system:</p>
@@ -7374,9 +7379,9 @@ already explained).</p>
 <h2 id="conclusion">Conclusion</h2>
 <p>Managing secrets as separately-encrypted files in your config repository makes
 sense to me!</p>
-<p>age’s ability to work with SSH keys makes for a really convenient setup, in my
+<p><del>age’s ability to work with SSH keys makes for a really convenient setup, in my
 opinion. Encrypting secrets for the destination system’s SSH host key feels very
-elegant.</p>
+elegant.</del> (see the update from December 2026 at the beginning).</p>
 <p>I hope the examples above are sufficient for you to efficiently configure
 secrets in NixOS!</p>
 ]]></content>

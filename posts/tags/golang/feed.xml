@@ -230,7 +230,7 @@ for decoding and for encoding.</p>
 </span></span></span><span style="display:flex;"><span><span style="color:#007020;font-weight:bold">func</span><span style="color:#bbb"> </span>(<span style="color:#666">*</span>StreamEncoder)<span style="color:#bbb"> </span><span style="color:#06287e">Add</span>(val<span style="color:#bbb"> </span><span style="color:#902000">uint32</span>)<span style="color:#bbb"> </span>(full<span style="color:#bbb"> </span><span style="color:#902000">bool</span>)<span style="color:#bbb">
 </span></span></span><span style="display:flex;"><span><span style="color:#bbb">
 </span></span></span><span style="display:flex;"><span><span style="color:#60a0b0;font-style:italic">// EncodeBlock must be called after all data was [Add]ed.</span><span style="color:#bbb">
-</span></span></span><span style="display:flex;"><span><span style="color:#60a0b0;font-style:italic">//
+</span></span></span><span style="display:flex;"><span><span style="color:#60a0b0;font-style:italic">//</span><span style="color:#bbb">
 </span></span></span><span style="display:flex;"><span><span style="color:#60a0b0;font-style:italic">// Write the returned buffer to file or send it over the network;</span><span style="color:#bbb">
 </span></span></span><span style="display:flex;"><span><span style="color:#60a0b0;font-style:italic">// it is only valid until the next [EncodeBlock] call.</span><span style="color:#bbb">
 </span></span></span><span style="display:flex;"><span><span style="color:#007020;font-weight:bold">func</span><span style="color:#bbb"> </span>(<span style="color:#666">*</span>StreamEncoder)<span style="color:#bbb"> </span><span style="color:#06287e">EncodeBlock</span>()<span style="color:#bbb"> </span>[]<span style="color:#902000">byte</span><span style="color:#bbb"> </span>{<span style="color:#bbb">
@@ -404,7 +404,7 @@ of values as what we see in Debian Code Search:</p>
 </span></span></span><span style="display:flex;"><span>}<span style="color:#bbb">
 </span></span></span><span style="display:flex;"><span><span style="color:#bbb">
 </span></span></span><span style="display:flex;"><span><span style="color:#60a0b0;font-style:italic">// BenchmarkEncode/n=&lt;N&gt;/vals=&lt;testcase&gt;/impl=&lt;c|go|go-stream&gt;</span><span style="color:#bbb">
-</span></span></span><span style="display:flex;"><span><span style="color:#60a0b0;font-style:italic">//
+</span></span></span><span style="display:flex;"><span><span style="color:#60a0b0;font-style:italic">//</span><span style="color:#bbb">
 </span></span></span><span style="display:flex;"><span><span style="color:#60a0b0;font-style:italic">// e.g. BenchmarkEncode/n=2048/vals=one-constant/impl=go-stream</span><span style="color:#bbb">
 </span></span></span><span style="display:flex;"><span><span style="color:#007020;font-weight:bold">func</span><span style="color:#bbb"> </span><span style="color:#06287e">BenchmarkEncode</span>(b<span style="color:#bbb"> </span><span style="color:#666">*</span>testing.B)<span style="color:#bbb"> </span>{<span style="color:#bbb">
 </span></span></span><span style="display:flex;"><span><span style="color:#bbb">   </span><span style="color:#007020;font-weight:bold">for</span><span style="color:#bbb"> </span>_,<span style="color:#bbb"> </span>tc<span style="color:#bbb"> </span><span style="color:#666">:=</span><span style="color:#bbb"> </span><span style="color:#007020;font-weight:bold">range</span><span style="color:#bbb"> </span><span style="color:#06287e">allBenchCases</span>()<span style="color:#bbb"> </span>{<span style="color:#bbb">
@@ -2488,8 +2488,8 @@ role/protocol layering:</p>
 
 
 <a href="https://michael.stapelberg.ch/posts/2026-05-24-minimal-memory-safe-go-rsync-vulns/rsync-combinations.png"><img
-  srcset="https://michael.stapelberg.ch/posts/2026-05-24-minimal-memory-safe-go-rsync-vulns/rsync-combinations_hu_fe6c47e615c529cc.png 2x,https://michael.stapelberg.ch/posts/2026-05-24-minimal-memory-safe-go-rsync-vulns/rsync-combinations_hu_2af07d046b10779e.png 3x"
-  src="https://michael.stapelberg.ch/posts/2026-05-24-minimal-memory-safe-go-rsync-vulns/rsync-combinations_hu_676301528b69c19f.png"
+  srcset="https://michael.stapelberg.ch/posts/2026-05-24-minimal-memory-safe-go-rsync-vulns/rsync-combinations_hu_79e5451d0b1af74d.png 2x,https://michael.stapelberg.ch/posts/2026-05-24-minimal-memory-safe-go-rsync-vulns/rsync-combinations_hu_42dfdaaf40d65381.png 3x"
+  src="https://michael.stapelberg.ch/posts/2026-05-24-minimal-memory-safe-go-rsync-vulns/rsync-combinations_hu_e31d18d4580f5db8.png"
   alt="diagram showing 4 different rsync setups: (1) rsync --daemon (2) rsync -e ssh; rsync://server/module/dir (3) rsync server:/some/path (4) rsync /src" title="diagram showing 4 different rsync setups: (1) rsync --daemon (2) rsync -e ssh; rsync://server/module/dir (3) rsync server:/some/path (4) rsync /src"
   width="600"
   height="547"
@@ -3343,8 +3343,8 @@ and no VCS buildinfo, because it currently suffers from the same gap as Nix:</p>
 
 
 <a href="https://michael.stapelberg.ch/posts/2026-04-05-stamp-it-all-programs-must-report-their-version/2026-03-29-gokrazy-scan2drive-rsync.png"><img
-  srcset="https://michael.stapelberg.ch/posts/2026-04-05-stamp-it-all-programs-must-report-their-version/2026-03-29-gokrazy-scan2drive-rsync_hu_bdda2b3931bb0cee.png 2x,https://michael.stapelberg.ch/posts/2026-04-05-stamp-it-all-programs-must-report-their-version/2026-03-29-gokrazy-scan2drive-rsync_hu_f5be822c1490d069.png 3x"
-  src="https://michael.stapelberg.ch/posts/2026-04-05-stamp-it-all-programs-must-report-their-version/2026-03-29-gokrazy-scan2drive-rsync_hu_8f704022ad0a233b.png"
+  srcset="https://michael.stapelberg.ch/posts/2026-04-05-stamp-it-all-programs-must-report-their-version/2026-03-29-gokrazy-scan2drive-rsync_hu_62fd6fe90089553b.png 2x,https://michael.stapelberg.ch/posts/2026-04-05-stamp-it-all-programs-must-report-their-version/2026-03-29-gokrazy-scan2drive-rsync_hu_ecc4abb8416203f7.png 3x"
+  src="https://michael.stapelberg.ch/posts/2026-04-05-stamp-it-all-programs-must-report-their-version/2026-03-29-gokrazy-scan2drive-rsync_hu_a01d4a16d8f366e8.png"
   alt="gokrazy scan2drive rsync" title="gokrazy scan2drive rsync"
   width="600"
   height="433"

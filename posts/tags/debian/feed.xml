@@ -230,7 +230,7 @@ for decoding and for encoding.</p>
 </span></span></span><span style="display:flex;"><span><span style="color:#007020;font-weight:bold">func</span><span style="color:#bbb"> </span>(<span style="color:#666">*</span>StreamEncoder)<span style="color:#bbb"> </span><span style="color:#06287e">Add</span>(val<span style="color:#bbb"> </span><span style="color:#902000">uint32</span>)<span style="color:#bbb"> </span>(full<span style="color:#bbb"> </span><span style="color:#902000">bool</span>)<span style="color:#bbb">
 </span></span></span><span style="display:flex;"><span><span style="color:#bbb">
 </span></span></span><span style="display:flex;"><span><span style="color:#60a0b0;font-style:italic">// EncodeBlock must be called after all data was [Add]ed.</span><span style="color:#bbb">
-</span></span></span><span style="display:flex;"><span><span style="color:#60a0b0;font-style:italic">//
+</span></span></span><span style="display:flex;"><span><span style="color:#60a0b0;font-style:italic">//</span><span style="color:#bbb">
 </span></span></span><span style="display:flex;"><span><span style="color:#60a0b0;font-style:italic">// Write the returned buffer to file or send it over the network;</span><span style="color:#bbb">
 </span></span></span><span style="display:flex;"><span><span style="color:#60a0b0;font-style:italic">// it is only valid until the next [EncodeBlock] call.</span><span style="color:#bbb">
 </span></span></span><span style="display:flex;"><span><span style="color:#007020;font-weight:bold">func</span><span style="color:#bbb"> </span>(<span style="color:#666">*</span>StreamEncoder)<span style="color:#bbb"> </span><span style="color:#06287e">EncodeBlock</span>()<span style="color:#bbb"> </span>[]<span style="color:#902000">byte</span><span style="color:#bbb"> </span>{<span style="color:#bbb">
@@ -404,7 +404,7 @@ of values as what we see in Debian Code Search:</p>
 </span></span></span><span style="display:flex;"><span>}<span style="color:#bbb">
 </span></span></span><span style="display:flex;"><span><span style="color:#bbb">
 </span></span></span><span style="display:flex;"><span><span style="color:#60a0b0;font-style:italic">// BenchmarkEncode/n=&lt;N&gt;/vals=&lt;testcase&gt;/impl=&lt;c|go|go-stream&gt;</span><span style="color:#bbb">
-</span></span></span><span style="display:flex;"><span><span style="color:#60a0b0;font-style:italic">//
+</span></span></span><span style="display:flex;"><span><span style="color:#60a0b0;font-style:italic">//</span><span style="color:#bbb">
 </span></span></span><span style="display:flex;"><span><span style="color:#60a0b0;font-style:italic">// e.g. BenchmarkEncode/n=2048/vals=one-constant/impl=go-stream</span><span style="color:#bbb">
 </span></span></span><span style="display:flex;"><span><span style="color:#007020;font-weight:bold">func</span><span style="color:#bbb"> </span><span style="color:#06287e">BenchmarkEncode</span>(b<span style="color:#bbb"> </span><span style="color:#666">*</span>testing.B)<span style="color:#bbb"> </span>{<span style="color:#bbb">
 </span></span></span><span style="display:flex;"><span><span style="color:#bbb">   </span><span style="color:#007020;font-weight:bold">for</span><span style="color:#bbb"> </span>_,<span style="color:#bbb"> </span>tc<span style="color:#bbb"> </span><span style="color:#666">:=</span><span style="color:#bbb"> </span><span style="color:#007020;font-weight:bold">range</span><span style="color:#bbb"> </span><span style="color:#06287e">allBenchCases</span>()<span style="color:#bbb"> </span>{<span style="color:#bbb">

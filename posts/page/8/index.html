@@ -190,6 +190,8 @@
     
     <li><a href="https://michael.stapelberg.ch/posts/tags/fiber/">fiber</a></li>
     
+    <li><a href="https://michael.stapelberg.ch/posts/tags/gokrazy/">gokrazy</a></li>
+    
     <li><a href="https://michael.stapelberg.ch/posts/tags/golang/">golang</a></li>
     
     <li><a href="https://michael.stapelberg.ch/posts/tags/kinx/">kinX</a></li>
@@ -243,6 +245,25 @@
     
   <h2>2011 › August</h2>
   <ul class="ArticleList">
+    
+    <li>
+      <div>
+	<a href="https://michael.stapelberg.ch/posts/2011-08-28-i3-v4.0.2-released/"><h3>i3 v4.0.2 released</h3></a>
+	
+	<div class="tags"></div>
+	
+      </div>
+      <div class="summary">
+	
+	
+	
+	
+	<p>
+	   Soeben habe ich i3 v4.0.2 released, ein Bugfix-Release. Die Release notes enthalten alle Neuerungen. 
+	  <span class="readmore"><a href="https://michael.stapelberg.ch/posts/2011-08-28-i3-v4.0.2-released/">Read more →</a></span>
+	</p>
+      </div>
+    </li>
     
     <li>
       <div>
@@ -854,31 +875,6 @@ Hello…</h3></a>
 	<p>
 	   Wenn man DBus versteht (was am Anfang nicht einfach ist, insbesondere wenn man nur mal kurz reinschauen will) und insbesondere die DBus-API der Programmiersprache der Wahl versteht, ist das ja ganz in Ordnung. Scheint schnell zu sein und man kann damit recht stabil IPC bauen (auch wenn ich Teile der schwarzen Magie in dem ganzen Konstrukt, was heutzutage einen Desktop auszumachen scheint, noch nicht verstanden habe). 
 	  <span class="readmore"><a href="https://michael.stapelberg.ch/posts/2010-09-01-wenn-man-dbus-versteht-was-a/">Read more →</a></span>
-	</p>
-      </div>
-    </li>
-    
-  </ul>
-
-  
-  <h2>2010 › July</h2>
-  <ul class="ArticleList">
-    
-    <li>
-      <div>
-	<a href="https://michael.stapelberg.ch/posts/2010-07-31-nachdem-rakudo-star-am-donner/"><h3> Nachdem Rakudo Star am Donner…</h3></a>
-	
-	<div class="tags"></div>
-	
-      </div>
-      <div class="summary">
-	
-	
-	
-	
-	<p>
-	   Nachdem Rakudo Star am Donnerstag herausgekommen ist, habe ich hier mal schnell ein paar Zeilen zusammengehackt, um ein Dokument aus CouchDB zu holen. LWP::Simple und JSON::Tiny kommen bei Rakudo direkt mit: #!/usr/bin/env perl6 use v6; use JSON::Tiny; use LWP::Simple; my $dburl = 'http://localhost:5984/foo'; my $json = LWP::Simple.new.get("$dburl/b616376f0add14a2feda9ad46b0025f3"); my $doc = from-json($json); say $doc.perl; Das Programm sollte relativ klar sein, mit LWP::Simple kommuniziert man mit CouchDB, das Ergebnis decoded man mit from-json und das Analogon zu Data::Dumper ist die .perl-Method auf beliebige Datenstrukturen. 
-	  <span class="readmore"><a href="https://michael.stapelberg.ch/posts/2010-07-31-nachdem-rakudo-star-am-donner/">Read more →</a></span>
 	</p>
       </div>
     </li>

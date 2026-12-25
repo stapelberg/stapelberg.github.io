@@ -190,6 +190,8 @@
     
     <li><a href="https://michael.stapelberg.ch/posts/tags/fiber/">fiber</a></li>
     
+    <li><a href="https://michael.stapelberg.ch/posts/tags/gokrazy/">gokrazy</a></li>
+    
     <li><a href="https://michael.stapelberg.ch/posts/tags/golang/">golang</a></li>
     
     <li><a href="https://michael.stapelberg.ch/posts/tags/kinx/">kinX</a></li>
@@ -243,6 +245,30 @@
     
   <h2>2013 › June</h2>
   <ul class="ArticleList">
+    
+    <li>
+      <div>
+	<a href="https://michael.stapelberg.ch/posts/2013-06-17-debian-code-search-talk/"><h3>Talk about Debian Code Search</h3></a>
+	
+	<div class="tags">
+	  Tags:
+	
+	<span class="ms_tag"><a href="/posts/tags/debian/">debian</a></span>
+	
+	</div>
+	
+      </div>
+      <div class="summary">
+	
+	
+	
+	
+	<p>
+	   At this year’s GPN13 I gave a talk about Debian Code Search. It was in German, so I spent a few hours creating english subtitles. You can watch the video at youtube.com/watch?v=n6DtW3zCTvk with english subtitles. In case you prefer to download the file(s), get http://ftp.ccc.de/events/gpn/gpn13/gpn13-debian-code-search.mp4 (84 MiB) and the corresponding subtitle file at http://t.zekjur.net/gpn13-debian-code-search.srt. Drop both files in the same directory, run mplayer gpn13-debian-code-search.mp4 and press v to enable subtitles. I intend to eventually put the (subtitled) video on YouTube and refer to it from codesearch.debian.net, but I wanted to post the video in its current form already. 
+	  <span class="readmore"><a href="https://michael.stapelberg.ch/posts/2013-06-17-debian-code-search-talk/">Read more →</a></span>
+	</p>
+      </div>
+    </li>
     
     <li>
       <div>
@@ -955,33 +981,6 @@ FLOSS source code (including Debian packaging) with regular expressions.
 	<p>
 	   At our house, we have a single, high-quality laser color printer in the basement (along with the other computer equipment) which everybody uses, as opposed to a crappy cheap printer at everyone’s workplace. This is a great setup in our situation, since nobody prints a lot individually, so the slight discomfort of having to go to the basement is a welcome trade-off for not having to maintain cheap printers. 
 	  <span class="readmore"><a href="https://michael.stapelberg.ch/posts/2012-10-28-printer_status/">Read more →</a></span>
-	</p>
-      </div>
-    </li>
-    
-    <li>
-      <div>
-	<a href="https://michael.stapelberg.ch/posts/2012-10-27-rc-bugs/"><h3>RC bugs</h3></a>
-	
-	<div class="tags">
-	  Tags:
-	
-	<span class="ms_tag"><a href="/posts/tags/debian/">debian</a></span>
-	
-	</div>
-	
-      </div>
-      <div class="summary">
-	
-	
-	
-	
-	<p>
-	   I recently worked on the following RC bugs: #691125 — ejabberd: package installation creates /root/.erlang.cookie
-I tracked down the cause of this and provided a patch. Now I also know how piuparts works in detail :-). #691180 — connman: Connman won't run due to missing libxtables.so.7
-Since this bug does not affect testing and it doesn’t look like iptables 1.4.16.3-1 (a new upstream release) will go into wheezy (no freeze unblock filed), I tagged this with wheezy-ignore. I hope this was right, if not, feel free to correct me. #684645 — liblockfile1: Order of fcntl and dotlock in maillock
-I identified the piece of code which does locking the wrong way. Since I’m not familiar enough with either sendmail or NFS-safe locking, I did not send a patch. In case you have experience with this, please have a look! 
-	  <span class="readmore"><a href="https://michael.stapelberg.ch/posts/2012-10-27-rc-bugs/">Read more →</a></span>
 	</p>
       </div>
     </li>

@@ -11,6 +11,399 @@
   </author>
   <generator>Hugo -- gohugo.io</generator>
   <entry>
+    <title type="html"><![CDATA[My vibe-coded Go WiFi supplicant gets me online!]]></title>
+    <link href="https://michael.stapelberg.ch/posts/2026-12-25-gokrazy-wifi-vibe-supplicant/"/>
+    <id>https://michael.stapelberg.ch/posts/2026-12-25-gokrazy-wifi-vibe-supplicant/</id>
+    <published>2026-12-25T09:36:00+01:00</published>
+    <content type="html"><![CDATA[<p>gokrazy is my Linux-based <a href="https://gokrazy.org/">Go appliance platform</a> for the
+Raspberry Pi and other computers (PCs, Cloud VMs, other single-board computers,
+…). On top of this platform, I have built and am running projects like
+<a href="https://router7.org/">router7</a>, which runs my <a href="/posts/2022-04-23-fiber7-25gbit-upgrade/">25 Gbit/s FTTH
+connection</a>, or
+<a href="https://github.com/stapelberg/scan2drive">scan2drive</a> to digitize my incoming
+paper mail, or <a href="/posts/2021-01-10-mqtt-introduction/">regelwerk</a> which
+orchestrates my smart home automation devices with a few Go loops on top of
+MQTT. For a long time, WiFi support was a gap on gokrazy: because all software
+(except for the Linux kernel itself) is written in Go, parts of the Linux stack
+that required C software were not usable. In this blog post, I want to tell you
+about how the community originally made WiFi work (❤️) and how coding agents can
+be used to implement a more durable solution (more WiFi standards, more device
+support) from now on.</p>
+<h2 id="history">gokrazy WiFi history</h2>
+<p>When I started the project back in March 2017, I figured encrypted WiFi support
+was impossible without using C software: the Linux WiFi stack requires a
+<a href="https://en.wikipedia.org/wiki/Supplicant_(computer)">“wireless supplicant”</a> in
+userspace, meaning a program which implements the gnarly bits related to
+cryptographic key exchange.</p>
+<p>At that time, the only existing open source supplicants I could find were
+projects like <code>iwd</code> or <code>wpa_supplicant</code> and after exploring them for a while I
+<a href="https://github.com/gokrazy/gokrazy/issues/13">concluded that supplicants are too complex (gokrazy issue
+#13)</a> to re-implement from scratch
+in Go.</p>
+<h3 id="open-wifi">Ethernet, then open WiFi (starting May 2020)</h3>
+<p>For a few years, gokrazy was mostly used over wired ethernet. Joining
+unencrypted (open) WiFi networks was always stated as a theoretical possibility,
+but in practice was not recommended / possible until 2020, when multiple puzzle
+pieces came together:</p>
+<ol>
+<li><a href="https://github.com/janisstreib">Janis Streib</a> contributed support for
+self-signed TLS certificates, see <a href="https://github.com/gokrazy/gokrazy/pull/53">gokrazy PR
+#53</a>.</li>
+<li><a href="https://en.wikipedia.org/wiki/WireGuard">WireGuard</a> became more popular (and
+part of the Linux kernel), thereby establishing another alternative for
+secure updates over unencrypted WiFi.</li>
+<li>I implemented connecting to open WiFi networks in May 2020, see <a href="https://github.com/gokrazy/gokrazy/issues/57">gokrazy
+issue #57</a>.</li>
+</ol>
+<h3 id="firmware-supplicant">The 2022-2026 era: firmware-provided supplicant</h3>
+<p>Way back on 2017-07-03, <a href="https://github.com/kaofishy">Tony Kao</a> had already
+<a href="https://github.com/gokrazy/gokrazy/issues/13#issuecomment-312633008">shared a promising
+discovery</a>:</p>
+<blockquote>
+<p>Have you looked into directly using the nl80211 interface from the Linux kernel
+and bypassing wpa_supplicant? I&rsquo;ve done some search and these projects
+seem promising and actively maintained:</p>
+<ul>
+<li><a href="https://github.com/hkwi/nlgo">https://github.com/hkwi/nlgo</a></li>
+<li><a href="https://github.com/mdlayher/wifi">https://github.com/mdlayher/wifi</a></li>
+</ul>
+</blockquote>
+<p>And then, a day later:</p>
+<blockquote>
+<p>Right, I&rsquo;ve spent a few hours looking into this and apparently the BCM43438
+on the RPi3 supports hardware WPA/WPA2 authentication at the hardware level,
+but it seems no one has ever tried using it without wpa_supplicant.</p>
+</blockquote>
+<p>Over 4 years later, <a href="https://github.com/JustinAzoff">Justin Azoff</a> had enough
+motivation to take a much deeper look at the situation and discovered that
+we “just” need to send one correct nl80211 message to establish connectivity.
+It took a few weeks to get everything together, and as of March 1st 2022,
+gokrazy could be used to connect to WPA-PSK networks! 🥳</p>
+<p>This made gokrazy significantly more useful and versatile: Previously, most
+users were running wired Raspberry Pi 3 or Pi 4 devices, meaning their setups
+were constrained to locations with ethernet cables.</p>
+<p>Now, even WiFi-first devices like the Raspberry Pi Zero 2 W (which consumes only
+about 1W!) could be used comfortably with gokrazy. This means you just need a
+spare USB plug somewhere (e.g. your internet router) and you can run your Go
+code on a Pi with gokrazy. Amazing!</p>
+<h3 id="pi-kernel-breakage">The 2026 Raspberry Pi kernel breakage</h3>
+<p>This setup, where gokrazy devices rely entirely on the firmware supplicant,
+worked fine until November 2026, when Raspberry Pi kernel 6.18.65 <a href="https://github.com/raspberrypi/linux/commit/76b96bf09694">switched off
+the firmware
+supplicant</a> for chips
+like the one on the Pi Zero 2 W, to fix WPA3 with <code>wpa_supplicant</code>.</p>
+<p>To keep gokrazy devices working, I added a temporary patch to the
+<a href="https://github.com/gokrazy/kernel.rpi">gokrazy/kernel.rpi repository</a> which
+reverts that change, but I am worried that relying on the firmware supplicant is
+not a good long-term solution, and clearly upstream does not intend to keep
+it working.</p>
+<h2 id="vibe-supplicant">gokrazy/vibe-supplicant</h2>
+<p>As evidenced in the history section above, the main bottleneck in making WiFi
+work was motivation, or patience, to explore how to use the existing APIs.</p>
+<p>In reaction to the kernel breakage, I decided to use the infinite patience of
+coding agents to explore how much work it would be to implement a minimal WiFi
+supplicant in Go.</p>
+<p>My first exploration gathered the relevant documentation and researched where
+the Go ecosystem stands: luckily, the required cryptography is available in the
+standard library, the <code>x/crypto</code> module and a few <a href="https://filippo.io/"><code>filippo.io</code>
+modules</a>. Very promising! :)</p>
+<p>The next exploration step was to implement a supplicant without testing against
+real hardware. My agent used <a href="https://docs.kernel.org/6.1/networking/mac80211_hwsim/mac80211_hwsim.html">Linux’s
+<code>mac80211_hwsim</code></a>
+and <a href="https://en.wikipedia.org/wiki/Hostapd"><code>hostapd</code></a> to simulate enough
+infrastructure to develop a supplicant from scratch, entirely in the virtual
+machine it’s running in.</p>
+<p>At this point, I figured I needed a better way for the agents to validate their
+work and that it was realistic to get a working supplicant out of this project,
+so I started planning a small lab. The goal was to give Claude (or Gemini, or…)
+enough access and control that it could verify its work and iteratively fumble
+its way to a working supplicant.</p>
+<h2 id="wifi-lab">The WiFi test lab</h2>
+<p>Here is the high-level lab plan (generated using Claude Opus 5.5 and Nano Banana 3):</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<a href="https://michael.stapelberg.ch/posts/2026-12-25-gokrazy-wifi-vibe-supplicant/2026-12-17-lab-setup.png"><img
+  srcset="https://michael.stapelberg.ch/posts/2026-12-25-gokrazy-wifi-vibe-supplicant/2026-12-17-lab-setup_hu_bf983d04325f5dbe.png 2x,https://michael.stapelberg.ch/posts/2026-12-25-gokrazy-wifi-vibe-supplicant/2026-12-17-lab-setup_hu_6ed2d116e5cd6ec0.png 3x"
+  src="https://michael.stapelberg.ch/posts/2026-12-25-gokrazy-wifi-vibe-supplicant/2026-12-17-lab-setup_hu_fe735659158faaca.png"
+  alt="WiFi lab plan, showing how the devices connect" title="WiFi lab plan, showing how the devices connect"
+  width="600"
+  height="338"
+  style="
+
+border: 1px solid #000;
+
+"
+  
+  loading="lazy"></a>
+
+
+
+<p>The lab controller is a NixOS VM, running on my Proxmox hypervisor. I passed
+through the USB host controller (passing through the device itself didn’t work)
+so that the VM can use an Alfa AWUS036ACH-C (rtw88) USB WiFi stick, which
+functions as a (non-Broadcom) client.</p>
+<p>The lab devices are:</p>
+<ol>
+<li>Raspberry Pi 4B with BCM43455 chipset (same as the Pi 3B+ or Pi 5)</li>
+<li>Raspberry Pi Zero 2 W with BCM43430 (b0) chipset</li>
+<li><a href="https://openwrt.org/toh/openwrt/one">OpenWrt One</a> WiFi access point (MediaTek Filogic 820, mt76 driver)</li>
+</ol>
+<p>I connected each device to an Athom smart plug I flashed with my own
+<a href="https://esphome.io/">ESPHome</a> config. I only needed to tell my agent which MAC
+address corresponds to which lab device and it figured out the rest. The agent
+used the smart plugs to test that the devices recover correctly, and to check
+how much power they use (whether power saving is effective).</p>
+<p>Here is a photo of the earliest prototype:</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<a href="https://michael.stapelberg.ch/posts/2026-12-25-gokrazy-wifi-vibe-supplicant/2026-12-12-wifi-lab1-featured.jpeg"><img
+  srcset="https://michael.stapelberg.ch/posts/2026-12-25-gokrazy-wifi-vibe-supplicant/2026-12-12-wifi-lab1-featured_hu_82fd1fc6eafaf78d.jpeg 2x,https://michael.stapelberg.ch/posts/2026-12-25-gokrazy-wifi-vibe-supplicant/2026-12-12-wifi-lab1-featured_hu_e454eee578efe2e1.jpeg 3x"
+  src="https://michael.stapelberg.ch/posts/2026-12-25-gokrazy-wifi-vibe-supplicant/2026-12-12-wifi-lab1-featured_hu_c6b88c01583b0691.jpeg"
+  alt="WiFi lab, prototype" title="WiFi lab, prototype"
+  width="600"
+  height="607"
+  style="
+
+border: 1px solid #000;
+
+"
+  
+  loading="lazy"></a>
+
+
+
+<h2 id="result">The process and result</h2>
+<p>With the WiFi lab set up, and the results of the earlier explorations as a
+starting point, I had Claude Opus 5.5 work on making the prototype supplicant
+work on real hardware. Explicitly encouraging the agent to review and improve
+its setup often seems to yield good results.</p>
+<p>The first AI result is rarely good enough and usually contains significant
+errors and/or surprises.</p>
+<p>My next step therefore usually is to have the agent move the created commits
+onto a separate branch and start over, this time implementing a clean supplicant
+in logical, small steps.</p>
+<p>This cleaned-up version I then have another AI agent review, in this case Gemini
+4 Neon in Antigravity (<code>agy</code> CLI). The feedback goes back to the implementing
+agent, which I switch to Claude Fable 5.2 at high effort, and then the review
+agent does another pass, and so on, until they (mostly) converge.</p>
+<p>After a few days, I had the first version that deserved a closer look: about 13k
+lines of Go code and another 14k lines of tests (see
+<a href="https://github.com/gokrazy/vibe-supplicant"><code>github.com/gokrazy/vibe-supplicant</code></a>),
+which implement the following features:</p>
+<ul>
+<li>Connecting to WPA2-PSK and WPA3-Personal (SAE) networks
+<ul>
+<li>Note that the firmware supplicant only supports WPA2-PSK.</li>
+</ul>
+</li>
+<li>…and WPA2/WPA3 enterprise networks, i.e. RADIUS (PEAP, TTLS, EAP-TLS)</li>
+<li>PMF (Protected Management Frames) against deauth attacks</li>
+<li>Roaming between APs when the signal gets weak, and honoring BSS transition management
+<ul>
+<li>Not a gimmick: some APs disconnect you periodically if you ignore their steering.</li>
+</ul>
+</li>
+<li>Scanning with randomized MAC addresses for privacy</li>
+<li>Fast reconnect after resume from suspend-to-RAM</li>
+</ul>
+<p>The architecture is documented in detail at
+<a href="https://github.com/gokrazy/vibe-supplicant/blob/main/docs/architecture.md"><code>docs/architecture.md</code></a>
+if you are curious.</p>
+<p>I read through all the (non-test) Go code and it seems reasonable to me. That
+being said, I want to caution: reviewing code is not the same thing as
+understanding code. In other projects, I have experienced it countless times
+that only when implementing my own version <strong>instead of an agent’s generated
+code</strong> did I truly find the gaps in my own understanding, despite having
+carefully reviewed the generated code before.</p>
+<h2 id="does-it-work-is-it-safe">Does it work? Is it safe?</h2>
+<p>Empirically, yes, it works: I have been using <code>vibe-supplicant</code> on my laptop for
+the last few weeks with various WiFi networks (including a train WiFi from
+Deutsche Bahn), and it successfully connected to all of them! As usual, when
+using vibe-coded software, you find inconsistencies and gaps. For example, I
+only implemented BSS transition management when encountering a WiFi AP which
+disconnected me every 90 seconds.</p>
+<p>More generally, I can identify the following verification layers:</p>
+<ol>
+<li>Matches the simulation: The keys which vibe-supplicant configures in the
+kernel are verified against what <code>hostapd</code> computes. If the key was computed
+incorrectly, no traffic would flow.</li>
+<li>Works on real hardware: The supplicant gets all my test devices connected,
+both the Pis as well as the WiFi USB stick and my Linux laptops.</li>
+<li>Passes all the various test vectors from the RFCs and from Google’s <a href="https://github.com/C2SP/wycheproof">Project
+Wycheproof</a>.</li>
+<li>Survives its fuzz tests.</li>
+</ol>
+<p>Regarding safety, these are the classes of attacks relevant for a WiFi
+supplicant, and what vibe-supplicant does:</p>
+<ol>
+<li>Memory safety bugs can result in code execution for attackers in radio range.
+Because <code>vibe-supplicant</code> is written in Go, which is a memory-safe
+programming language, the worst that can happen is a <code>panic</code>, meaning the
+program stops, which in this case means your WiFi will drop for a moment.</li>
+<li>Bugs in the crypto implementation. Almost all cryptography comes from the Go
+standard library, from <code>x/crypto</code> or from Filippo Valsorda’s modules. Only
+AES-CMAC and AES Key Unwrap are implemented in <code>vibe-supplicant</code> itself.</li>
+<li>Not checking the authenticity of the remote AP can leak credentials to an attacker.
+You can hard-code the RADIUS server in the <code>vibe-supplicant</code> config.</li>
+<li>Connecting to an evil twin network. That cannot be prevented for
+password-protected networks (anyone who knows the password can start their
+own network), it can only be prevented by authenticating the WPA-enterprise
+RADIUS server.</li>
+<li>Key reinstallation attacks (<a href="https://www.krackattacks.com/">KRACK</a>):
+vibe-supplicant does not ever install the same key twice.</li>
+<li>Timing side channel attacks (<a href="https://wpa3.mathyvanhoef.com/">Dragonblood</a>):
+the SAE code runs in constant time.</li>
+<li>Downgrade attacks: vibe-supplicant supports the “Transition Disable” feature.</li>
+<li>Denial of service: vibe-supplicant implements PMF and beacon protection,
+which help against deauth attacks, but need access point support.</li>
+</ol>
+<p>See
+<a href="https://github.com/gokrazy/vibe-supplicant/blob/main/docs/security.md"><code>docs/security.md</code></a>
+for more details about the cryptography.</p>
+<p>When comparing the security posture of vibe-supplicant against <code>wpa_supplicant</code>
+or <code>iwd</code>, many vulnerabilities do not apply to vibe-supplicant because it has
+far fewer features (= minimal attack surface) and because it uses Go, a
+memory-safe language. Additional layers (defense in depth) like systemd-based
+sandboxing reduce the impact of any remaining vulnerabilities. This matches the
+experience I had in my <code>gokrazy/rsync</code> project, see my May 2026 blog post:</p>
+
+
+
+  <div class="postlink">
+      <div>
+	<a href="https://michael.stapelberg.ch/posts/2026-05-24-minimal-memory-safe-go-rsync-vulns/"><h3>How my minimal, memory-safe Go rsync steers clear of vulnerabilities</h3></a>
+      </div>
+      <div class="summary">
+	
+	
+	
+	
+	
+	<a href="https://michael.stapelberg.ch/posts/2026-05-24-minimal-memory-safe-go-rsync-vulns/" style="min-width: 200px; margin-right: 1.5rem; margin-bottom: 1.5rem"><img src="https://michael.stapelberg.ch/posts/2026-05-24-minimal-memory-safe-go-rsync-vulns/rsync-combinations_hu_a3b4d2380e254b41.png" width="200" height="182"/></a>
+	
+	<p>
+	  <a href="https://michael.stapelberg.ch/posts/2026-05-24-minimal-memory-safe-go-rsync-vulns/">
+	  Back in January 2025, multiple different security researchers published a total of 6 security vulnerabilities in rsync, some of which allow arbitrary code execution and file leaks, so naturally I was wondering whether/how my gokrazy/rsync implementation was affected. Did implementing my own (compatible, but minimal) rsync in Go, a modern and memory-safe programming language, really rule out entire classes of security vulnerabilities?
+
+	  <span class="readmore"><a href="https://michael.stapelberg.ch/posts/2026-05-24-minimal-memory-safe-go-rsync-vulns/">Read more →</a></span>
+	  </a>
+	</p>
+      </div>
+  </div>
+
+
+<h2 id="cost">Project cost</h2>
+<p>I used the following three models over a few days, all covered by my flat-rate
+subscriptions:</p>
+<ul>
+<li>Claude Opus 5.5 (Claude Code): 5.7M output, 23.3M cache write, 1.3B cache read</li>
+<li>Claude Fable 5.2 (Claude Code): 3.9M output, 13.1M cache write, 0.6B cache read</li>
+<li>Gemini 4 Neon (Antigravity CLI, <code>agy</code>): 0.7M output, 4.7M uncached input, 44M cache read</li>
+</ul>
+<p>I am listing cache reads/writes explicitly because these are heavily discounted
+and make up almost all the volume, which is normal in agentic usage. Without a
+subscription, paying for these tokens at API rates would have cost about 1000 USD.</p>
+<p>Aside from the LLM token costs, I spent about 200 CHF on the WiFi lab: 130 CHF
+on the OpenWrt One, and about 67 CHF on the USB WiFi stick. The Raspberry Pis
+and other equipment I still had lying around from previous projects.</p>
+<h2 id="maintenance">Maintenance</h2>
+<p>I’ll aim to keep the hardware in the WiFi lab somewhat current, meaning I’ll
+replace the access point with a WiFi 7 capable one, and might add a Pi to
+extend chipset and/or firmware coverage if needed.</p>
+<p>For now, it looks like the supplicant should work as-is for years, and if
+something does not work (reproducibly), I am sure the agents will fix it. In
+case you run into hardware issues: feel free to file an issue. I much prefer a
+detailed report over a pull request: the real work is in validating the change
+in my WiFi lab, which I will do in my own setup anyway.</p>
+<p>When new vulnerabilities are found, of course I’ll investigate fixing them. In
+practice, it seems like access points are often the limiting factor when it
+comes to WiFi security features. Therefore, my guess is that major changes are
+only required for major new WiFi versions, and there probably will not be more
+than a handful of issues which require action.</p>
+<h2 id="trying-it-out">Trying it out</h2>
+<p>For your gokrazy devices, follow <a href="https://github.com/gokrazy/vibe-supplicant#on-gokrazy">the steps in the
+README</a> to take over from
+<code>gokrazy/wifi</code>.</p>
+<p>If you happen to be heading to <a href="https://en.wikipedia.org/wiki/Chaos_Communication_Congress">Chaos Communication
+Congress</a>, for the
+first time, you can connect your gokrazy devices to their <a href="https://events.ccc.de/congress/2026/infos/network_dot1x_settings/#linux-etc">WiFi
+network</a>
+with the following <code>wifi.json</code>:</p>
+<div class="highlight"><pre tabindex="0" style="background-color:#f0f0f0;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-json" data-lang="json"><span style="display:flex;"><span>{
+</span></span><span style="display:flex;"><span>  <span style="color:#062873;font-weight:bold">&#34;networks&#34;</span>: [
+</span></span><span style="display:flex;"><span>    {
+</span></span><span style="display:flex;"><span>      <span style="color:#062873;font-weight:bold">&#34;ssid&#34;</span>: <span style="color:#4070a0">&#34;40C3&#34;</span>,
+</span></span><span style="display:flex;"><span>      <span style="color:#062873;font-weight:bold">&#34;eap&#34;</span>: {
+</span></span><span style="display:flex;"><span>        <span style="color:#062873;font-weight:bold">&#34;method&#34;</span>: <span style="color:#4070a0">&#34;ttls&#34;</span>,
+</span></span><span style="display:flex;"><span>        <span style="color:#062873;font-weight:bold">&#34;phase2&#34;</span>: <span style="color:#4070a0">&#34;pap&#34;</span>,
+</span></span><span style="display:flex;"><span>        <span style="color:#062873;font-weight:bold">&#34;identity&#34;</span>: <span style="color:#4070a0">&#34;40C3&#34;</span>,
+</span></span><span style="display:flex;"><span>        <span style="color:#062873;font-weight:bold">&#34;password&#34;</span>: <span style="color:#4070a0">&#34;40C3&#34;</span>,
+</span></span><span style="display:flex;"><span>        <span style="color:#062873;font-weight:bold">&#34;server_names_exact&#34;</span>: [<span style="color:#4070a0">&#34;radius.c3noc.net&#34;</span>],
+</span></span><span style="display:flex;"><span>      }
+</span></span><span style="display:flex;"><span>    }
+</span></span><span style="display:flex;"><span>  ]
+</span></span><span style="display:flex;"><span>}
+</span></span></code></pre></div><p>This cumbersome configuration protects you against rogue access points: while
+the credentials are public (“40C3” as user and password), your traffic could be
+captured or interfered with. By verifying the server name and its certificate,
+<code>vibe-supplicant</code> will fail verification on a rogue AP and connect to the next
+AP to get you online.</p>
+<p>For your NixOS systems, <a href="https://github.com/gokrazy/vibe-supplicant#on-nixos">there is a
+flake</a> you can pull into
+your system config.</p>
+<p>On <a href="https://github.com/gokrazy/vibe-supplicant#on-a-linux-laptop">other Linux
+systems</a>, you can
+either use <code>vibe-supplicant</code> with NetworkManager (→ keep using your
+existing config!), or directly on the command line for one-off tests.</p>
+<h2 id="conclusion">Conclusion</h2>
+<p>This project was a nice demonstration of a pattern I have seen in various
+agent-assisted projects in the past: Setting up a good development environment
+and efficient, automated verification are the main things you need to do in many
+projects nowadays, and with a bit of steering, agents rapidly fill in all
+remaining blanks.</p>
+<p>For me, this project made a part of the modern world (WiFi networks) more
+accessible than it ever was. Now, I can read Go code and ask my coding agent
+questions and have it fix issues.</p>
+<p>That being said, I want to highlight that projects like this one stand on the
+shoulders of giants. In particular, Jouni Malinen (and contributors) have
+written <code>hostapd</code>, <code>wpa_supplicant</code> and <code>mac80211_hwsim</code>, and Johannes Berg (and
+contributors) maintain the Linux 802.11 stack with all of its nice features and
+testing support. In fact, without Open Source in general, this project would not
+have been possible at all. Thank you, everyone!</p>
+<p>I was already a strong believer and supporter of Open Source. But after
+witnessing how powerful coding agents can be when they have full source access,
+I realized that Open Source is an even greater benefit than I had thought. Being
+able to inspect and modify (or have an agent modify) the source code makes
+computer systems <strong>vastly more accessible and malleable</strong>.</p>
+]]></content>
+  </entry>
+  <entry>
     <title type="html"><![CDATA[Coding Agent VMs on NixOS with microvm.nix]]></title>
     <link href="https://michael.stapelberg.ch/posts/2026-02-01-coding-agent-microvm-nix/"/>
     <id>https://michael.stapelberg.ch/posts/2026-02-01-coding-agent-microvm-nix/</id>

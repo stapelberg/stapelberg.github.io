@@ -190,6 +190,8 @@
     
     <li><a href="https://michael.stapelberg.ch/posts/tags/fiber/">fiber</a></li>
     
+    <li><a href="https://michael.stapelberg.ch/posts/tags/gokrazy/">gokrazy</a></li>
+    
     <li><a href="https://michael.stapelberg.ch/posts/tags/golang/">golang</a></li>
     
     <li><a href="https://michael.stapelberg.ch/posts/tags/kinx/">kinX</a></li>
@@ -243,6 +245,25 @@
     
   <h2>2010 › July</h2>
   <ul class="ArticleList">
+    
+    <li>
+      <div>
+	<a href="https://michael.stapelberg.ch/posts/2010-07-31-nachdem-rakudo-star-am-donner/"><h3> Nachdem Rakudo Star am Donner…</h3></a>
+	
+	<div class="tags"></div>
+	
+      </div>
+      <div class="summary">
+	
+	
+	
+	
+	<p>
+	   Nachdem Rakudo Star am Donnerstag herausgekommen ist, habe ich hier mal schnell ein paar Zeilen zusammengehackt, um ein Dokument aus CouchDB zu holen. LWP::Simple und JSON::Tiny kommen bei Rakudo direkt mit: #!/usr/bin/env perl6 use v6; use JSON::Tiny; use LWP::Simple; my $dburl = 'http://localhost:5984/foo'; my $json = LWP::Simple.new.get("$dburl/b616376f0add14a2feda9ad46b0025f3"); my $doc = from-json($json); say $doc.perl; Das Programm sollte relativ klar sein, mit LWP::Simple kommuniziert man mit CouchDB, das Ergebnis decoded man mit from-json und das Analogon zu Data::Dumper ist die .perl-Method auf beliebige Datenstrukturen. 
+	  <span class="readmore"><a href="https://michael.stapelberg.ch/posts/2010-07-31-nachdem-rakudo-star-am-donner/">Read more →</a></span>
+	</p>
+      </div>
+    </li>
     
     <li>
       <div>
@@ -843,31 +864,6 @@ Nachteil: Je nach Konfiguration ist es etwas umständlich, die Partitionen aus d
 	<p>
 	   Einer der Punkte, die eine Linux-Distribution wirklich auszeichnet, ist die Methode der Konfiguration. Insbesondere interessant ist zurzeit die Konfiguration der Netzwerk- und WLAN-Karten, besonders wenn es sich um ein Notebook handelt. Bei Debian gibt es hierfür die Datei /etc/network/interfaces, die mehr kann, als man auf den ersten Blick vermuten würde. In diesem Artikel möchte ich kurz beschreiben, was man damit alles erreichen kann und warum das sogar noch toller ist, als die Netzwerkumgebungen bei Mac OS X ;-). 
 	  <span class="readmore"><a href="https://michael.stapelberg.ch/posts/2009-09-22-interfaces_magie/">Read more →</a></span>
-	</p>
-      </div>
-    </li>
-    
-  </ul>
-
-  
-  <h2>2009 › January</h2>
-  <ul class="ArticleList">
-    
-    <li>
-      <div>
-	<a href="https://michael.stapelberg.ch/posts/2009-01-11-openwrt_vpn/"><h3>vpnc und OpenVPN auf OpenWrt</h3></a>
-	
-	<div class="tags"></div>
-	
-      </div>
-      <div class="summary">
-	
-	
-	
-	
-	<p>
-	   In manchen Netzen braucht man vpnc, um ins Internet zu kommen. Wenn man nun einem solchen Netz nicht vertraut, kann man auch ein OpenVPN durch den vpnc fahren. Wenn man das nun auch gleich noch mehreren Leuten zur Verfügung stellen möchte, ohne dass jeder diese Konfiguration machen muss, dann ist ein mit OpenWrt betriebener Router eigentlich ideal. In dieser Anleitung zeige ich, worauf man achten muss und wie man vorgeht. 
-	  <span class="readmore"><a href="https://michael.stapelberg.ch/posts/2009-01-11-openwrt_vpn/">Read more →</a></span>
 	</p>
       </div>
     </li>

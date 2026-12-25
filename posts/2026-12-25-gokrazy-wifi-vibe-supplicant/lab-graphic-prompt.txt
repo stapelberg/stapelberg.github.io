@@ -1,0 +1,21 @@
+Create a clean technical lab diagram titled "vibe-supplicant WiFi lab" with the subtitle "as of December 2026". Style: flat vector, white background, rounded boxes with thin dark-grey outlines, one small icon per box, crisp sans-serif labels spelled exactly as given. Connection lines: solid blue = Ethernet, orange dashed with small wave arcs = WiFi, thin green dotted = power control. Grey dashed boxes = planned, not built yet. No other lines, no extra text.
+
+The diagram flows from top to bottom.
+
+TOP, CENTER: a large box "fwd (Proxmox host)". Inside it one sub-box "capsule cpl-vibe-supplicant (NixOS VM)" with four short lines: "lab controller", "gok update · remote syslog", "sniffer + deauth injector", "plug control (ESPHome HTTP)". Attached to the outside edge of fwd: one USB WiFi stick icon labelled "Alfa AWUS036ACH-C (rtw88)", with the small note "USB controller passthrough". A blue line from fwd down to a cloud "home LAN".
+
+below, CENTER: a small box "Netgear GS105 switch" with a blue line up to the same "home LAN" cloud.
+
+then, three boxes next to each other (for the lab)
+
+LEFT: a box "OpenWrt One (hostapd)" with three antennas and two small lines of text: "6 test SSIDs, 2.4 GHz ch 6" and "mon0 sniffer". Blue line from the switch to it, labelled "WAN".
+
+MIDDLE: a box "Pi 4B · vibe-pi4" with small text "brcmfmac 43455" and a small green check badge "software supplicant ✓". Blue line from the switch to it.
+
+RIGHT: a box "Pi Zero 2 W · vibe-pi0" with small text "brcmfmac 43430/2" and a small amber badge "next: kernel A/B". Blue line from the switch to it, passing through a small "USB hub" icon and a small "RTL8152B adapter" icon.
+
+WiFi: orange dashed lines from the OpenWrt One to the Pi 4B, to the Pi Zero 2 W, and to the Alfa stick. A small green check badge next to the Alfa stick: "WPA2 · WPA3 · MFP ✓".
+
+Power: small lightning-bolt badge "Athom plug" on the corner of the OpenWrt One, the Pi 4B and the Pi Zero 2 W boxes. One thin green dotted line from "plug control" to the text "3 plugs".
+
+Avoid: any additional devices, a second USB stick, misspellings, people, 3D effects.
